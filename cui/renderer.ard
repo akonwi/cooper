@@ -25,6 +25,7 @@ private struct Mounted {
   effective_value: Str,
   remove_key: fn(),
   remove_mouse: fn(),
+  remove_link: fn(),
   key_layer: (&mut keymap::Layer)?,
   remove_key_layer: fn(),
   key_availability: Str,
@@ -386,6 +387,8 @@ private fn clear_ref(mounted: &mut Mounted) {
 
 private fn dispose(mounted: &mut Mounted) {
   mounted.active = false
+  mounted.remove_link()
+  mounted.remove_link = fn() {}
   clear_ref(mounted)
   for child in mounted.children {
     dispose(child)
@@ -759,6 +762,7 @@ impl State {
       effective_value,
       remove_key: fn() {},
       remove_mouse: fn() {},
+      remove_link: fn() {},
       key_layer: Maybe::new<&mut keymap::Layer>(),
       remove_key_layer: fn() {},
       key_availability: "",
@@ -868,6 +872,19 @@ impl State {
         text.set_overflow(description.overflow)
         text.set_selectable(description.selectable)
         text.set_selection_style(description.selection_style)
+        mounted.remove_link()
+        mounted.remove_link = fn() {}
+        match description.on_link {
+          handler => {
+            mounted.remove_link = text.on_link(fn(link: &mut ui::LinkEvent) {
+              if self.active and live(mounted) {
+                handler(link, mounted.context)
+                self.invalidate()
+              }
+            })
+          },
+          _ => (),
+        }
       },
       view::Kind::input => {
         let field = input(mounted.control)

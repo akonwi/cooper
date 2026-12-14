@@ -220,6 +220,7 @@ struct Description {
   on_submit: fn(Str, context::Context)?,
   on_key: fn(&mut event::KeyEvent, context::Context)?,
   on_mouse: fn(&mut event::MouseEvent, context::Context)?,
+  on_link: fn(&mut ui::LinkEvent, context::Context)?,
   commands: [keymap::Command],
   bindings: [keymap::Binding],
   binding_scope: keymap::ScopeMode,
@@ -281,6 +282,7 @@ private fn base(kind: Kind, key: Str?, styles: ui::Style?) Description {
     on_submit: Maybe::new<fn(Str, context::Context)>(),
     on_key: Maybe::new<fn(&mut event::KeyEvent, context::Context)>(),
     on_mouse: Maybe::new<fn(&mut event::MouseEvent, context::Context)>(),
+    on_link: Maybe::new<fn(&mut ui::LinkEvent, context::Context)>(),
     commands: [],
     bindings: [],
     binding_scope: keymap::ScopeMode::focus_within,
@@ -308,6 +310,7 @@ fn text(
   overflow: ui::TextOverflow?,
   selectable: Bool?,
   selection_style: fn(&mut ui::TextStyle)?,
+  on_link: fn(&mut ui::LinkEvent, context::Context)?,
 ) View {
   let result = &mut base(Kind::text, key, styles)
   result.content = content
@@ -316,6 +319,7 @@ fn text(
   result.overflow = overflow.or(ui::TextOverflow::clip)
   result.selectable = selectable.or(false)
   result.selection_style = selection_style.or(default_selection_style)
+  result.on_link = on_link
   View{internal: result.*}
 }
 

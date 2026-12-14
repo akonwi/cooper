@@ -117,7 +117,7 @@ Primitive identity uses key and kind, or unkeyed position and kind.
 
 | Constructor | Supported properties |
 | --- | --- |
-| `text(content, ...)` | String or rich TextContent, style, TextStyle, wrapping, overflow, key |
+| `text(content, ...)` | String or rich TextContent, style, TextStyle, wrapping, overflow, `on_link`, key |
 | `input(value, ...)` | Controlled value, placeholder, style, focused, input/submit/key/mouse callbacks, InputRef, key |
 | `box(children, ...)` | Children, style, title, focused, key/mouse callbacks, BoxRef, key |
 | `scroll_box(children, ...)` | Children, style, scrollbar options, key/mouse callbacks, ScrollBoxRef, key |
@@ -272,7 +272,8 @@ return none. Do not register subscriptions from `render()`.
 
 Lifecycle hooks receive `Context`. All built-in event callbacks receive it as
 their final argument: `on_input(value, ctx)`, `on_submit(value, ctx)`,
-`on_key(event, ctx)`, and `on_mouse(event, ctx)`. `render()` stays context-free.
+`on_key(event, ctx)`, `on_mouse(event, ctx)`, and `on_link(event, ctx)`.
+`render()` stays context-free.
 For example, an event handler can call `self.load(ctx, false)` directly without
 storing context or binding a function in `mounted`.
 
@@ -417,6 +418,23 @@ cui::text(
     style.foreground = Maybe::new(theme.foreground)
     style.background = Maybe::new(theme.selection)
     style.reverse = false
+  },
+)
+```
+
+Use `on_link` to handle clicks on linked spans, including app-defined link
+values. The handler receives the span's original `link.url` and the owning
+component's context. Call `link.prevent_default()` to handle the link in-app;
+otherwise Cooper still passes the URL to the runtime opener. Reconciliation
+uses the latest handler. Omitting it restores default-only behavior, and
+unmounting removes the listener.
+
+```ard
+cui::text(
+  ui::styled_text([ui::span("server.go:42", link: "kit-file:src/server.go#L42-L50")]),
+  on_link: fn(link: &mut ui::LinkEvent, ctx: cui::Context) {
+    link.prevent_default()
+    open_file(link.url, ctx) // App-defined handler
   },
 )
 ```

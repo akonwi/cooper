@@ -49,6 +49,8 @@ fn ref() &mut Ref {
 // One source object per application render, not per scroll/layout pass.
 struct Source {
   keys: [Str],
+  // Only prepared sources carry a stable key snapshot identity.
+  key_snapshot: (&[Str])?,
   build: fn(Int) view::View,
   estimate: Int,
   overscan: Int,
@@ -550,8 +552,13 @@ impl VirtualList {
       }
       self.capture_anchor(self.top)
       let old_keys = self.source.keys
+      let keys_changed = match (self.source.key_snapshot, self.props.source.key_snapshot) {
+        (some(old), some(next)) => old != next,
+        _ => true,
+      }
       let old_position = self.index.index_at(self.top)
       let old_height = self.source.row_height
+      let old_estimate = old_height.or(self.source.estimate)
       let old_sticky_scroll = self.source.sticky_scroll
       self.source = self.props.source
       if old_sticky_scroll != self.source.sticky_scroll {
@@ -559,9 +566,14 @@ impl VirtualList {
         self.enabled_edge = self.source.sticky_scroll
         self.following_edge = self.source.sticky_scroll
       }
-      self.index.replace(self.source.keys, self.source.row_height.or(self.source.estimate))
+      // Presentation and callbacks are fresh even when the prepared data is
+      // unchanged. Compare the key snapshot identity, not the render wrapper.
+      let estimate = self.source.row_height.or(self.source.estimate)
+      if keys_changed or old_height == self.source.row_height and old_estimate != estimate {
+        self.index.replace(self.source.keys, estimate)
+      }
       if old_height != self.source.row_height {
-        self.index.reset(self.source.row_height.or(self.source.estimate))
+        self.index.reset(estimate)
       }
       match self.anchor {
         key => {

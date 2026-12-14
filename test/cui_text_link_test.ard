@@ -1,0 +1,179 @@
+use ard/testing
+
+use cooper/cui
+use cooper/cui/renderer
+use cooper/testing as headless
+use cooper/ui
+
+let file_url = "kit-file:src/server.go#L42-L50"
+let web_url = "https://example.com/docs"
+
+private fn linked_text(on_link: fn(&mut ui::LinkEvent, cui::Context)?) cui::View {
+  cui::text(
+    ui::styled_text(
+      [ui::span("file", link: file_url), ui::span(" "), ui::span("docs", link: web_url)],
+    ),
+    key: "links",
+    on_link: on_link,
+  )
+}
+
+private enum Mode {
+  intercept,
+  observe,
+  default_only,
+  absent,
+}
+
+private struct Links {
+  mode: Mode,
+  intercepted: [Str],
+  observed: [Str],
+  contexts: [cui::Context],
+}
+
+private struct Props {
+  links: &mut Links,
+}
+
+private fn link_panel(props: &mut Props) &mut Links {
+  props.links
+}
+
+impl cui::Component for Links {
+  fn mut render() cui::View {
+    match self.mode {
+      Mode::intercept => {
+        linked_text(fn(link: &mut ui::LinkEvent, ctx: cui::Context) {
+          self.intercepted.push(link.url)
+          self.contexts.push(ctx)
+          link.prevent_default()
+          self.mode = Mode::observe
+        })
+      },
+      Mode::observe => {
+        linked_text(fn(link: &mut ui::LinkEvent, ctx: cui::Context) {
+          self.observed.push(link.url)
+        })
+      },
+      _ => linked_text(),
+    }
+  }
+}
+
+test fn declarative_span_link_handlers_replace_and_can_be_removed() Void!Str {
+  let app = headless::new(12, 1)
+  defer app.destroy()
+  let links = &mut Links{
+    mode: Mode::intercept,
+    intercepted: [],
+    observed: [],
+    contexts: [],
+  }
+  let mounted = renderer::mount(app.context, app.root, cui::child(link_panel, Props{links}))
+  defer mounted.destroy()
+  app.flush()
+
+  let retained = app.root.node_ref.stacking_order().at(0).expect("retained link text")
+  app.click(0, 0)
+  app.flush()
+  try testing::assert(
+    links.intercepted.size() == 1 and links.intercepted.at(0).or("") == file_url,
+    "Handler receives the exact app-defined link value",
+  )
+  try testing::assert(app.opened_urls().size() == 0, "prevent_default skips the runtime opener")
+
+  try testing::assert(
+    app.root.node_ref.stacking_order().at(0).expect("reconciled link text") == retained,
+    "Updating the handler retains the Text node",
+  )
+
+  // The first callback changes the handler prop. Its implicit invalidation
+  // must install the replacement on the matching Text before the next click.
+  app.click(5, 0)
+  app.flush()
+  try testing::assert(
+    links.intercepted.size() == 1 and links.observed.size() == 1 and links.observed.at(0).or("") == web_url,
+    "Only the replacement handler receives the web URL",
+  )
+  try testing::assert(
+    app.opened_urls().size() == 1 and app.opened_urls().at(0).or("") == web_url,
+    "A handler that does not prevent default leaves the runtime opener in place",
+  )
+
+  mounted.update(fn() {
+    links.mode = Mode::default_only
+  })
+  app.flush()
+  // Use another linked cell to avoid the retained double-click guard.
+  app.click(6, 0)
+  try testing::assert(
+    links.intercepted.size() == 1 and links.observed.size() == 1,
+    "Omitting the handler removes the previous listener",
+  )
+  testing::assert(
+    app.opened_urls().size() == 2 and app.opened_urls().at(1).or("") == web_url,
+    "A text view without a handler uses the runtime opener",
+  )
+}
+
+private struct Host {
+  links: &mut Links,
+}
+
+private fn host(props: &mut Props) &mut Host {
+  &mut Host{links: props.links}
+}
+
+impl cui::Component for Host {
+  fn mut render() cui::View {
+    if self.links.mode == Mode::absent {
+      cui::text("removed")
+    } else {
+      cui::child(link_panel, Props{links: self.links})
+    }
+  }
+}
+
+test fn declarative_span_link_handler_retires_on_unmount() Void!Str {
+  let app = headless::new(12, 1)
+  defer app.destroy()
+  let links = &mut Links{
+    mode: Mode::intercept,
+    intercepted: [],
+    observed: [],
+    contexts: [],
+  }
+  let mounted = renderer::mount(app.context, app.root, cui::child(host, Props{links}))
+  defer mounted.destroy()
+  app.flush()
+  app.click(0, 0)
+  app.flush()
+  let ctx = links.contexts.at(0).expect("link callback context")
+  try testing::assert(ctx.dispatch(fn() {}).is_ok(), "The link handler receives a live context")
+
+  app.mouse_down(5, 0)
+  mounted.update(fn() {
+    links.mode = Mode::absent
+  })
+  app.flush()
+  app.mouse_up(5, 0)
+  try testing::assert(
+    links.observed.size() == 0 and app.opened_urls().size() == 0,
+    "Releasing a press after unmount neither calls the former handler nor opens the old link",
+  )
+  try testing::assert(
+    ctx.dispatch(fn() {}).is_err(),
+    "The owning component context retires while the renderer remains mounted",
+  )
+
+  mounted.update(fn() {
+    links.mode = Mode::default_only
+  })
+  app.flush()
+  app.click(5, 0)
+  testing::assert(
+    links.observed.size() == 0 and app.opened_urls().size() == 1 and app.opened_urls().at(0).or("") == web_url,
+    "Remounting without a handler does not revive the former listener",
+  )
+}

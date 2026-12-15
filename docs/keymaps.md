@@ -1,158 +1,209 @@
 # Commands and keymaps
 
-`cooper/keymap` provides Runtime-owned keyboard scopes and typed commands.
-See the runnable [Hacker News reader](../examples/cui_hackernews.ard)
-and [design decision](adrs/0024-define-keymaps-and-commands.md).
+`cooper/keymap` lets you define a keyboard action once, bind it where it
+applies, and show the current shortcut in your interface. A command can also
+run without a key, for example from a menu. Keymaps use Cooper's existing focus
+and event routing; they do not make controls focusable or implement Tab traversal.
 
-The reader uses page-local focus scopes for selection, scrolling, expansion,
-pagination and retries, with an outer scope for feed switching and Back.
-Movement and feed selection take typed arguments; activation obtains the current
-selected item with `with_lazy`. Its footer reads eligible shortcuts from CUI
-discovery, so Back disappears in the feed and Open disappears on an empty page.
-Ctrl+C remains the Runtime's automatic exit policy.
+Use an existing app with a Runtime. If you don't have one yet, follow
+[Getting started](./getting-started.md).
+Read [About commands and scopes](#about-commands-and-scopes) for dispatch order,
+or jump to [Register a scope](#register-a-scope) to run the example. If you
+only need to change a built-in editor key, skip command creation and
+[remap the control](#remap-controls-without-replacing-their-behavior). Use the
+[keymap reference](#keymap-reference) to look up precedence and discovery.
 
-## Commands are independent of keys
+## About commands and scopes
+
+A **command** describes an action, including its ID, title, and availability.
+An **invocation** supplies the action's arguments, either as values or as a
+function that supplies them when needed. A **binding** pairs an invocation with
+a key and a trigger. A **layer** groups bindings and applies them within a
+**scope** determined by focus. The Runtime owns registered layers.
+
+### Commands are independent of keys
+
+Consider an editor that can save when the text differs from the last saved
+value. The Save command takes the text as an argument. Its `Ctrl+S` binding
+looks up the current text when invoked; a menu can invoke the same command
+without dispatching a key. After a save, the availability predicate disables
+Save until the text changes again. Shortcut discovery checks the predicate
+without reading the argument or running the action.
+
+A handler reports whether it handled the invocation, not whether it changed
+state. If it declines a key invocation, dispatch can try a later binding or the
+control's default. This lets a scoped action handle a key only where it applies.
+
+### Where keymaps run
+
+The Runtime delivers raw listeners first, then applies automatic Ctrl+C exit.
+Focused listeners and CUI bubbling come next, followed by keymaps and then
+built-in control defaults. On a focused event, `prevent_default()` suppresses
+mappings and defaults. `stop_propagation()` skips keymaps but leaves the
+focused control's default in place. Disable the app's automatic Ctrl+C exit
+policy before binding that press yourself.
+
+## Using keymaps
+
+### Register a scope
+
+In an app set up with [Getting started](./getting-started.md#install-cooper),
+save this program as `main.ard`:
 
 ```ard
+use cooper
 use cooper/keymap
+use cooper/ui
 
-let save = keymap::command(
-  "document.save",
-  "Save document",
-  fn(path: Str) Bool {
-    document.save(path)
-  },
-  enabled: fn() Bool { document.dirty },
-  group: "document",
-)
-let quit = keymap::simple_command("app.quit", "Quit", fn() Bool {
-  runtime.destroy_live()
-  true
-})
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let runtime = app.context
 
-let _ = save.invoke("notes.txt")
-let _ = quit.invoke()
+  let input = ui::input(runtime, placeholder: "Type a note")
+  let status = ui::text(runtime, content: "Ctrl+S to keep this note on screen.")
+  app.root.add(input)
+  app.root.add(status)
+  input.focus()
+
+  let save = keymap::command("note.save", "Save note", fn(value: Str) Bool {
+    status.set_content("Saved: {value}")
+    true
+  })
+  let keys = keymap::layer(
+    [
+      keymap::binding(
+        keymap::key("s", ctrl: true),
+        save.with_lazy(fn() Str {
+          input.value()
+        }),
+      ),
+    ],
+    scope: keymap::focus(input),
+  )
+  let remove = keymap::register(runtime, keys)
+  defer remove()
+  app.run().expect("run note app")
+}
 ```
 
-`command` infers `TypedCommand<Args>` from the handler. Use a struct for multiple
-arguments. `simple_command` returns `SimpleCommand`, with no dummy argument.
-Both implement the non-generic `Command` metadata trait, so `[save, quit]` can
-be a heterogeneous catalog. IDs and titles must be nonempty; catalog IDs must
-be unique within a layer at registration.
+Run `ard run main.ard`, type `draft`, then press Ctrl+S. The label displays
+`Saved: draft`. The note stays on screen; the program does not write a file.
+Press Ctrl+C to quit.
 
-`save.with("notes.txt")`, `save.with_lazy(fn() Str { document.path })`, and
-`quit.with()` all return non-generic `Invocation` values. Argument types are
-checked at compile time. Lazy providers should capture a mutable model when
-they need current state; read-only scalar captures are snapshots in Ard.
+`with_lazy` reads the input when the command runs. `keymap::focus(input)` makes
+the binding eligible only while the input has focus. To include descendants
+of a panel, use `keymap::focus_within(panel)`. See
+[Layer lifetime and precedence](#layer-lifetime-and-precedence).
 
-`enabled: fn() Bool` defaults to true and is checked on direct invocation as
-well as keyboard dispatch, before any lazy argument provider runs. Discovery
-calls availability predicates, never providers or handlers. Keep predicates
-side-effect-free. Returning false declines an invocation and permits fallback;
-return true when handled, including a handled operation that changed nothing.
+If a binding does not run, check availability and focus before adjusting
+priority. If those are correct, check whether a raw handler prevents default
+or whether an earlier binding handles the key.
 
-## Register a scope
+### Remap controls without replacing their behavior
 
-```ard
-let keys = keymap::layer(
-  [
-    keymap::binding(keymap::key("s", ctrl: true), save.with_lazy(fn() Str {
-      document.path
-    })),
-    keymap::binding(keymap::key("q", ctrl: true), quit.with()),
-  ],
-  commands: [save, quit],
-  scope: keymap::focus_within(editor),
-  priority: 10,
-)
-let remove = keymap::register(runtime, keys)
-defer remove()
-```
-
-The default scope is `application()`. `focus(control)` requires exact focus;
-`focus_within(control)` includes descendants. Hidden or detached focus scopes
-are inactive. Scopes do not make controls focusable or implement Tab traversal.
-A scoped registration is cleaned up when its original target is destroyed;
-remove and register again to transfer its ownership to another target.
-Runtime destruction removes all registrations. Disposers are idempotent.
-
-Eligible layers run by descending priority, then specificity (exact focus,
-nearest focused ancestor, application), then newest registration. Bindings
-within a layer run in declaration order. Update a registered layer in place
-to preserve its precedence. Registration and mutation belong on the UI thread.
-Dispatch snapshots bindings; a removed registration or invalidated focus route
-does not continue handling the same key.
-
-`Key` uses the same canonical names as `KeyEvent`: for example `return`,
-`page_up`, and `left`. Modifiers match exactly; omitted flags mean false.
-`Key.label()` formats labels such as `Ctrl+S`. Application bindings default to
-`Trigger::press`; opt into `press_or_repeat` or `release` explicitly.
-
-Existing event ordering is preserved: Runtime raw listeners, automatic Ctrl+C
-exit, focused listeners/CUI bubbling, keymaps, then built-in control defaults.
-`prevent_default()` suppresses mappings and defaults. A focused listener's
-`stop_propagation()` skips keymaps but retains that control's default behavior.
-Disable the application's existing Ctrl+C exit option to bind Ctrl+C yourself.
-
-## Remap controls without replacing their behavior
-
-Input, TextArea, Select, TabSelect, ScrollBox, and Scrollbar expose typed
-`Action` values, `perform(action)`, `key_bindings()`, `set_key_bindings(map)`,
-and `default_bindings()` helpers. Public action types and default-map helpers
-are also available through `cooper/ui`.
+To submit a text area with Ctrl+S while retaining Enter for newlines, start with
+its default map. Apply the returned map to your retained `area`, or pass it as
+CUI's `key_bindings` property. This excerpt uses `cooper/keymap` and `cooper/ui`:
 
 ```ard
-let defaults = ui::default_input_bindings()
-let custom = keymap::rebind(
-  defaults,
-  ui::InputAction::submit,
+let bindings = keymap::rebind(
+  ui::default_text_area_bindings(),
+  ui::TextAreaAction::submit,
   [keymap::key("s", ctrl: true)],
 )
-field.set_key_bindings(custom)
-let _ = field.perform(ui::InputAction::submit)
-keymap::changed(runtime)
+area.set_key_bindings(bindings)
 ```
 
-Control maps are immutable values: use the returned map from `bind`, `unbind`,
-or `consume`. `bind` replaces an exact key/trigger pair; `keymap::rebind`
-replaces all aliases for an action. `unbind` permits normal fallback, whereas
-`consume` handles the key without running an action. Empty maps disable mapped
-actions, not ordinary text insertion. Control mappings default to
-`press_or_repeat`. `perform` retains validation, callbacks and selection
-semantics; its result means handled, not changed. ScrollBox retains its
-movement-only handling so nested scrolling can fall back.
+Verify that Enter inserts a newline and Ctrl+S invokes `on_submit` with the
+current text without editing it. If an application binding consumes Ctrl+S
+first, remove or rescope it. A control's map does not take precedence over an
+application layer.
 
-Application layers similarly support `bind(binding)`, `unbind(key)`, and
-`rebind(invocation, keys)`, mutating the layer in place.
+### CUI and shortcut discovery
 
-## CUI and shortcut discovery
+Build help text from active bindings. Use `shortcut.key.label()` for the key
+and `shortcut.command.title()` for the action. Check `shortcut.eligible` to
+hide shortcuts that aren't available in the current focus scope.
 
-CUI containers and interactive controls accept `commands`, `bindings`, `binding_scope`, and
-`binding_priority`. Their default scope is `focus_within` the mounted view.
-Input, TextArea, Select, TabSelect, and ScrollBox additionally accept typed
-`key_bindings` replacement maps. Reconciliation updates the retained control
-and layer without changing registration order, and unmount removes the layer.
-Raw `on_key` handlers still bubble before mappings run.
+Read `ctx.shortcuts()` from a CUI lifecycle or event context and subscribe with
+`ctx.on_keys_change` to refresh the component as mappings change. In an
+imperative app, use `keymap::shortcuts(runtime)` and `keymap::on_change`.
+If a displayed shortcut stays stale after an imperative edit, call
+`keymap::changed(runtime)` on the UI thread. See
+[Discovery and notifications](#discovery-and-notifications) for when you must
+notify explicitly.
 
-Lifecycle contexts provide `ctx.bind_keys(layer)`, `ctx.on_keys_change(handler)`,
-`ctx.shortcuts()`, and `ctx.commands()`. These subscriptions are mount-owned;
-command execution and discovery notifications invalidate the component.
+## Keymap reference
 
-`keymap::shortcuts(runtime)` returns registered shortcuts plus the focused
-control's effective map, including command metadata, key/trigger, scope,
-priority, eligibility and shadowing. `keymap::commands(runtime)` includes
-unbound catalog entries. Build menus and help text from these values rather
-than duplicating key-label strings.
+See the [keymap API reference](./api-reference.md#cooperkeymap) for signatures.
+Register, mutate, and dispose layers on the UI thread. CUI's keymap properties
+use the [component lifecycle](./declarative.md#lifecycle-and-resources).
 
-`shadowed` means an earlier eligible mapping covers that key's entire trigger;
-it is advisory, since a handler may decline and raw listeners may prevent
-dispatch. A press-only mapping does not wholly shadow press-and-repeat.
-Control defaults always follow application layers, irrespective of their
-reported priority. Automatic Ctrl+C exit makes corresponding press bindings
-ineligible.
+### Command construction and invocation
 
-Use `keymap::on_change(runtime, handler)` to subscribe. Focus and registration
-changes notify automatically. After imperative map changes, layer edits, or
-changes to state used by `enabled`, call `keymap::changed(runtime)` to refresh
-subscribers. Queries themselves always read current state. CUI tracks its
-declarative maps and command availability during reconciliation.
+`command` infers its argument type from the handler; use a struct for several
+arguments. `simple_command` takes no argument. Both expose `Command` metadata
+and can share a catalog. IDs and titles must be nonempty, and catalog IDs must
+be unique within each layer. Invalid declarations are programmer errors.
+
+`with(args)` captures supplied arguments. `with_lazy(provider)` defers reading
+arguments until the invocation runs. To read current state, capture a mutable
+model; capturing a read-only scalar captures its current value. Both create an
+`Invocation` you can use in a binding. `enabled` defaults to true and is tested
+before calling a provider or handler, including during direct `invoke`. A
+false result means disabled or declined; a true result means handled.
+
+### Layer lifetime and precedence
+
+| Scope | Eligible when |
+| --- | --- |
+| `application()` | Registered on the Runtime. This is the default for `keymap::layer`. |
+| `focus(control)` | An attached, visible target has exact focus. |
+| `focus_within(control)` | An attached, visible target or one of its descendants has focus. This is the default for CUI bindings. |
+
+Eligible layers run by descending priority, then specificity (exact focus,
+nearest focused ancestor, application), then newest registration. Bindings in
+a layer run in declaration order. Keys use `KeyEvent` names such as `return`
+and `page_up`, with exact modifier matching. Layer bindings default to `press`;
+choose `press_or_repeat` or `release` when needed.
+
+Update a registered layer in place to preserve registration order. Dispatch
+snapshots bindings for the current key, but stops using a registration that
+has been removed or whose focus route has become invalid. The returned
+removal function is idempotent. Destroying the registered scope target removes
+its layer; remove and register again to transfer ownership to a different
+target. Runtime destruction removes all its registrations. CUI reconciles its
+layers in place and removes them at unmount.
+
+### Control action maps
+
+See [Control maps](./api-reference.md#control-maps) for action types and default maps.
+`perform(action)` retains the control's validation, callbacks, and selection
+behavior. Its return value reports handling, not state change; ScrollBox only
+handles a movement it can make, allowing nested scroll fallback.
+
+Use the returned map from `bind`, `unbind`, or `consume`; the original map is
+unchanged. `bind` replaces an exact key/trigger pair. `keymap::rebind` replaces
+all aliases for an action. Use `unbind` to permit fallback or `consume` to
+handle the key without an action. Empty maps disable mapped actions without
+disabling ordinary text insertion. Control mappings default to `press_or_repeat`.
+
+### Discovery and notifications
+
+`shortcuts` returns registered bindings and the focused control's effective
+map. `commands` also includes catalog entries without bindings. Queries read
+current state. Discovery checks availability without executing providers or
+handlers.
+
+`shadowed` reports that an earlier eligible mapping covers the entire trigger.
+A press-only binding does not wholly shadow press-and-repeat. Shadowing is
+advisory: a handler can decline, and a raw listener can prevent dispatch.
+Automatic Ctrl+C exit marks the corresponding press bindings ineligible.
+
+Focus and registration changes notify subscribers automatically. Call
+`keymap::changed(runtime)` after imperative map changes, layer edits, or a
+change in state used by `enabled`. CUI tracks its own declarative maps and
+availability on reconciliation. `ctx.bind_keys` and `ctx.on_keys_change`
+attach registrations and subscriptions to the component mount; command
+execution and keymap notifications invalidate that component.

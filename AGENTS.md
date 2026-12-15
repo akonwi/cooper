@@ -150,6 +150,6 @@ benchmarks/      retained layout and stress workloads
 
 ## References
 
-- Architecture decisions: [`docs/adrs/`](./docs/adrs/) (see [`docs/README.md`](./docs/README.md) for the index)
+- Architecture decisions: [`docs/adrs/`](./docs/adrs/) (see [`docs/development.md`](./docs/development.md))
 - Vaxis source: `github.com/akonwi/vaxis` (Cooper distribution fork)
 - Ard docs: https://ard.run

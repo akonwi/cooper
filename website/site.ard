@@ -1,0 +1,93 @@
+use dope/html as h
+
+let github = "https://github.com/akonwi/cooper"
+let landing_title = "Cooper — Terminal UIs for Ard"
+let description = "An Ard-native retained-mode terminal UI library with an optional declarative component layer, CUI."
+
+fn arrow_link(url: Str, label: Str, class: Str?, attrs: [h::Attr]?) h::Html {
+  h::a(
+    href: url,
+    class: class,
+    attrs: attrs,
+    children: [h::text("{label} "), h::span(attrs: [h::aria("hidden", "true")], text: "↗")],
+  )
+}
+
+// `root` is relative to the current route, so the same export works under /cooper/.
+fn layout(title: Str, root: Str, docs_menu: h::Html?, content: h::Html) h::Html {
+  let docs = docs_menu.is_some()
+  h::document(
+    title,
+    head: [
+      h::meta(name: "description", content: description),
+      h::meta(
+        name: "theme-color",
+        content: "#ffffff",
+        attrs: [h::attr("media", "(prefers-color-scheme: light)")],
+      ),
+      h::meta(
+        name: "theme-color",
+        content: "#111111",
+        attrs: [h::attr("media", "(prefers-color-scheme: dark)")],
+      ),
+      h::meta(content: title, attrs: [h::attr("property", "og:title")]),
+      h::meta(content: description, attrs: [h::attr("property", "og:description")]),
+      h::meta(content: "website", attrs: [h::attr("property", "og:type")]),
+      h::link(rel: "icon", type_: "image/svg+xml", href: "{root}favicon.svg"),
+      h::stylesheet("https://cdn.jsdelivr.net/npm/@akonwi/mica@0.14.0/mica.css"),
+      h::stylesheet("{root}style.css"),
+      h::script(src: "https://cdn.jsdelivr.net/npm/@akonwi/mica@0.14.0/header.js", type_: "module"),
+    ],
+    body: [
+      h::a(class: "skip-link", href: "#main", text: "Skip to content"),
+      h::header(
+        class: "site-header",
+        children: [
+          h::el(
+            "m-header",
+            class: "container navigation",
+            attrs: [h::attr("align", "end"), h::attr_if(docs, h::flag("data-docs"))],
+            children: [
+              h::a(
+                class: "brand",
+                href: root,
+                aria_label: "Cooper home",
+                text: "Cooper",
+                attrs: [h::flag("data-brand")],
+              ),
+              h::nav(
+                id: "site-nav",
+                aria_label: "Main navigation",
+                children: [
+                  h::a(href: "{root}docs/", text: "Docs", attrs: [h::attr_if(docs, h::aria("current", "true"))]),
+                  docs_menu.or(h::empty()),
+                  arrow_link(github, "GitHub"),
+                ],
+              ),
+              h::button(
+                type_: "button",
+                text: "Menu",
+                attrs: [h::flag("data-menu"), h::attr("popovertarget", "site-nav")],
+              ),
+            ],
+          ),
+        ],
+      ),
+      content,
+      h::footer(
+        class: "container site-footer",
+        children: [
+          h::span(
+            children: [
+              h::text("Cooper "),
+              h::span(attrs: [h::aria("hidden", "true")], text: "·"),
+              h::text(" Open source, built with Ard."),
+            ],
+          ),
+          arrow_link("https://ard.run", "New to Ard? Meet the language"),
+          h::a(href: "{github}/blob/main/LICENSE", text: "BSD 3-Clause"),
+        ],
+      ),
+    ],
+  )
+}

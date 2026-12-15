@@ -1,0 +1,51 @@
+use cooper
+use cooper/cui
+use cooper/ui
+
+struct Props {
+  prompt: Str,
+}
+
+struct Form {
+  props: &mut Props,
+  name: Str,
+  greeting: Str,
+}
+
+fn form(props: &mut Props) &mut Form {
+  &mut Form{
+    props,
+    name: "",
+    greeting: "Press Enter to say hello.",
+  }
+}
+
+impl cui::Component for Form {
+  fn mut render() cui::View {
+    cui::box(
+      [
+        cui::input(
+          self.name,
+          placeholder: self.props.prompt,
+          autofocus: true,
+          on_input: fn(value: Str, ctx: cui::Context) {
+            self.name = value
+          },
+          on_submit: fn(value: Str, ctx: cui::Context) {
+            self.greeting = "Hello, {value}!"
+          },
+        ),
+        cui::text(self.greeting),
+      ],
+      styles: ui::style(gap: ui::cells(1)),
+    )
+  }
+}
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let renderer = cui::mount(app, cui::child(form, Props{prompt: "Type your name"}))
+  defer renderer.destroy()
+  app.run().expect("run greeting app")
+}

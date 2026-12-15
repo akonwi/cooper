@@ -1,0 +1,110 @@
+use go:cooper-site/ffi/markdown
+use dope/html as h
+use go:os
+
+let getting_started = "./docs/getting-started/"
+
+fn body() h::Html!Str {
+  let source = try os::ReadFile("snippets/hello.ard") -> e {
+    Result::err("could not read the landing example: {e}")
+  }
+  let markup = try markdown::HighlightArd(Str::from(source)) -> e {
+    Result::err("could not highlight the landing example: {e}")
+  }
+  Result::ok(
+    h::main(
+      id: "main",
+      attrs: [h::attr("tabindex", "-1")],
+      children: [hero(), demo(), example(markup)],
+    ),
+  )
+}
+
+private fn hero() h::Html {
+  h::section(
+    class: "container hero",
+    attrs: [h::aria("labelledby", "hero-title")],
+    children: [
+      h::h1(id: "hero-title", text: "A library to build TUIs"),
+      h::p(
+        class: "hero-description",
+        text: "A retained-mode TUI library, written in Ard, with Yoga layouts and a declarative framework.",
+      ),
+      h::div(
+        class: "actions",
+        children: [
+          h::a(
+            href: getting_started,
+            text: "Get started",
+            class: "btn",
+            attrs: [h::attr("data-variant", "primary")],
+          ),
+          h::a(class: "btn", href: "./docs/#build-an-interface", text: "Guides"),
+        ],
+      ),
+    ],
+  )
+}
+
+private fn demo() h::Html {
+  h::figure(
+    class: "container showcase",
+    children: [
+      h::div(
+        class: "terminal-frame",
+        children: [
+          h::div(
+            class: "terminal-title",
+            attrs: [h::aria("hidden", "true")],
+            children: [
+              h::span(class: "terminal-dot"),
+              h::span(class: "terminal-dot"),
+              h::span(class: "terminal-dot"),
+            ],
+          ),
+          h::a(
+            class: "terminal-image-link",
+            href: "dashboard.gif",
+            aria_label: "View the dashboard terminal recording at full size",
+            children: [
+              h::el(
+                "picture",
+                children: [
+                  h::void_el(
+                    "source",
+                    attrs: [h::attr("media", "(prefers-reduced-motion: reduce)"), h::attr("srcset", "dashboard.png")],
+                  ),
+                  h::img(
+                    src: "dashboard.gif",
+                    width: 1120,
+                    height: 640,
+                    alt: "Cooper’s operations dashboard running in a terminal, with service metrics, activity charts, and an event log.",
+                    attrs: [h::attr("fetchpriority", "high")],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  )
+}
+
+private fn example(markup: Str) h::Html {
+  h::section(
+    class: "container code-section",
+    attrs: [h::aria("labelledby", "code-heading")],
+    children: [
+      h::div(
+        class: "code-intro",
+        children: [
+          h::h2(id: "code-heading", text: "Example"),
+          h::p(text: "A complete CUI program."),
+          h::a(href: "{getting_started}#install-cooper", text: "Setup instructions", class: "text-link"),
+        ],
+      ),
+      h::div(children: [h::div(class: "code-panel", children: [h::raw(markup)])]),
+    ],
+  )
+}

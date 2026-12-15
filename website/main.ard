@@ -1,0 +1,22 @@
+use ard/embed
+
+use cooper-site/docs
+use cooper-site/landing
+use cooper-site/site
+use dope
+use dram
+
+let public = embed::fs(["public"])
+
+fn main() {
+  let app = &mut dram::App::new()
+  app.get("/", fn(request: dram::Request, response: &mut dram::Response) {
+    match landing::body() {
+      ok(content) => dope::page(response, site::layout(site::landing_title, "./", Maybe::new(), content)),
+      err(error) => response.text(500, error),
+    }
+  })
+  docs::register(app)
+  dope::mount_static(app, public)
+  dope::listen(app, 4321)
+}

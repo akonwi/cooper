@@ -5,3 +5,9 @@ ard-out/
 /benchmarks/results/
 /benchmarks/baselines/
 __pycache__/
+
+# Website build and local tools.
+/website/dist/
+/website/.tools/
+/website/gen/
+/website/node_modules/

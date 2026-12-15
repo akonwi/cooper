@@ -3,6 +3,7 @@ use ard/testing
 use cooper/event
 use cooper/keymap
 use cooper/testing as cooper_testing
+use cooper/ui
 use cooper/ui/style
 use cooper/ui/text_area
 
@@ -10,14 +11,14 @@ private fn fixed() style::Style {
   style::new(width: style::cells(8), height: style::cells(3))
 }
 
-private fn key_event(name: Str, value: Str?, kind: event::KeyEventType?) &mut event::KeyEvent {
+private fn key_event(name: Str, value: Str?, kind: event::KeyEventType?, ctrl: Bool?) &mut event::KeyEvent {
   event::key(
     name,
     value.or(""),
     kind.or(event::KeyEventType::press),
     event::Modifiers{
       shift: false,
-      ctrl: false,
+      ctrl: ctrl.or(false),
       alt: false,
       super: false,
     },
@@ -70,4 +71,30 @@ test fn text_area_actions_and_keymaps_share_edit_transactions() Void!Str {
   try testing::assert(area.value() == "one\n\nz\natwo", "Expected repeat text fallback with an empty map")
   application.destroy()
   testing::assert(area.node_ref.is_destroyed(), "Expected cleanup")
+}
+
+test fn remapping_submit_preserves_enter_for_newlines() Void!Str {
+  let application = cooper_testing::new(8, 3)
+  defer application.destroy()
+  let area = ui::text_area(application.context, styles: fixed())
+  application.root.add(area)
+  application.render()
+  area.focus()
+  mut submitted = ""
+  let _ = area.on_submit(fn(value: Str) {
+    submitted = value
+  })
+
+  let bindings = keymap::rebind(
+    ui::default_text_area_bindings(),
+    ui::TextAreaAction::submit,
+    [keymap::key("s", ctrl: true)],
+  )
+  area.set_key_bindings(bindings)
+  application.key(key_event("return"))
+  try testing::assert(area.value() == "\n", "Enter should still insert a newline")
+  try testing::assert(submitted == "", "Enter should not submit")
+  application.key(key_event("s", ctrl: true))
+  try testing::assert(submitted == "\n", "Ctrl+S should submit the current value")
+  testing::assert(area.value() == "\n", "Submitting should not edit the text")
 }

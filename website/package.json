@@ -1,0 +1,7 @@
+{
+  "name": "cooper-site-highlight",
+  "private": true,
+  "dependencies": {
+    "shiki": "3.8.1"
+  }
+}

@@ -74,19 +74,15 @@ selection, and rich text.
   [ADR 0012](docs/adrs/0012-define-terminal-title-updates.md),
   [ADR 0027](docs/adrs/0027-define-program-status-reporting.md).
 
-## Examples
-
-The runnable examples exercise the public application and control APIs.
-See [`examples/README.md`](./examples/README.md) for the full gallery,
-behavior descriptions, and PTY smoke tests.
-
 ## Documentation
 
+- **Application guides** — [start here](docs/README.md) to build your first app
+  and learn layout, controls, focus, CUI, and keymaps
+- **API reference** — [look up signatures and behavior](docs/api-reference.md)
 - **Design decisions** — Architecture Decision Records in [`docs/adrs/`](docs/adrs/);
-  see [`docs/README.md`](docs/README.md) for the index
+  see [development notes](docs/development.md)
 - **Declarative framework** — [`docs/declarative.md`](docs/declarative.md)
 - **Keymaps and commands** — [`docs/keymaps.md`](docs/keymaps.md)
-- **Examples and behavior** — [`examples/README.md`](examples/README.md)
 - **Benchmarks and performance** — [`benchmarks/README.md`](benchmarks/README.md),
   [`docs/performance-optimization.md`](docs/performance-optimization.md)
 

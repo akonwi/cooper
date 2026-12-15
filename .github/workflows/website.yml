@@ -4,18 +4,35 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'docs/**'
+      - 'examples/**'
+      - 'benchmarks/README.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/scripts/install-ard.sh'
       - 'screenshots/dashboard.gif'
       - '.github/workflows/website.yml'
   push:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/**'
+      - 'examples/**'
+      - 'benchmarks/README.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/scripts/install-ard.sh'
       - 'screenshots/dashboard.gif'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Serialize main from export through deployment, so a slow build cannot overtake another.
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -26,14 +43,44 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check static site
-        run: python3 -m unittest discover -s website/scripts -v
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: website/go.mod
+          cache-dependency-path: website/go.sum
+
+      - name: Install pinned tools
+        run: |
+          version=$(sed -nE 's/^ard = ">= ([0-9]+\.[0-9]+\.[0-9]+)"$/v\1/p' website/ard.toml)
+          bash .github/scripts/install-ard.sh "$version" "$RUNNER_TEMP/bin"
+          bash website/scripts/install-dope.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Bun for highlighting
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Validate and export the site
+        working-directory: website
+        run: |
+          ard deps fetch
+          ard deps verify
+          for file in *.ard; do
+            ard format --check "$file"
+            ard check "$file"
+          done
+          (cd snippets && ard format --check hello.ard && ard check hello.ard)
+          bun install --frozen-lockfile
+          go test ./ffi/...
+          dope export
+          python3 -m unittest discover -s scripts -v
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
-          path: website/public
+          path: website/dist
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -42,9 +89,6 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

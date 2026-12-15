@@ -122,6 +122,8 @@ jobs:
           python3 test_cui_tinear.py
           python3 test_cui_tinear_drag.py
           python3 test_cui_controls.py
+          python3 test_first_app.py
+          python3 test_keymaps.py
           ard test hackernews
           python3 test_cui_hackernews.py
           python3 test_cui_virtual_comments.py

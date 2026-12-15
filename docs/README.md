@@ -1,43 +1,20 @@
 # Cooper docs
 
-Design decisions and implementation history for Cooper's retained-mode framework.
+Build terminal interfaces in Ard. Cooper gives you controls for text, input,
+selection, and scrolling. Arrange them in a layout, then update them in response
+to input. Manage controls directly or use CUI to describe them from state.
 
-## Architecture Decision Records
+## Start here
 
-Canonical design decisions live in [`adrs/`](./adrs/). Each ADR records the
-context, decision, and consequences of a significant architectural choice.
-Accepted ADRs preserve the rationale at the time of the decision; replace an
-accepted decision with a new ADR whose `Related` section links to the ADR it
-supersedes.
+[Build your first app](./getting-started.md). Install Cooper and make a terminal
+form that reads a name and shows a greeting when you press Enter.
 
-### Add an ADR
+## Build an interface
 
-1. Choose the next four-digit sequence number.
-2. Create `docs/adrs/NNNN-short-title.md`.
-3. Use the headings `Status`, `Context`, `Decision`, `Consequences`, and
-   `Related`.
-4. Start unresolved decisions as `Proposed` and update their status when
-   resolved.
+| I want to… | Read |
+| --- | --- |
+| Arrange a screen, choose a control, or move focus | [Controls, layout, and focus](./building-interfaces.md) |
+| Build a screen from application state | [Declarative components](./declarative.md) |
+| Bind a shortcut or change a control's keys | [Commands and keymaps](./keymaps.md) |
 
-## Framework guides
-
-- [Declarative components](./declarative.md) — `cooper/cui` framework guide.
-- [Keymaps and commands](./keymaps.md) — typed commands, scoped bindings, and
-  shortcut discovery.
-
-## Benchmarks and implementation history
-
-- [Benchmark guide](../benchmarks/README.md) — runners, reproduction, and
-  output storage.
-- [Performance checkpoints](./performance-optimization.md) — optimization
-  findings and live-heap measurements.
-
-Historical reports describe their named revisions, not current main. Keep their
-findings and design rationale here; generated benchmark data belongs outside Git.
-
-## Conventions
-
-- State the decision or behavior being documented.
-- Link relevant upstream Vaxis source or Ard language changes.
-- Add focused headless or PTY coverage when a document records executable
-  behavior.
+Look up signatures, options, and behavior in the [API reference](./api-reference.md).

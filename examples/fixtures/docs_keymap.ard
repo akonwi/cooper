@@ -1,0 +1,34 @@
+use cooper
+use cooper/keymap
+use cooper/ui
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let runtime = app.context
+
+  let input = ui::input(runtime, placeholder: "Type a note")
+  let status = ui::text(runtime, content: "Ctrl+S to keep this note on screen.")
+  app.root.add(input)
+  app.root.add(status)
+  input.focus()
+
+  let save = keymap::command("note.save", "Save note", fn(value: Str) Bool {
+    status.set_content("Saved: {value}")
+    true
+  })
+  let keys = keymap::layer(
+    [
+      keymap::binding(
+        keymap::key("s", ctrl: true),
+        save.with_lazy(fn() Str {
+          input.value()
+        }),
+      ),
+    ],
+    scope: keymap::focus(input),
+  )
+  let remove = keymap::register(runtime, keys)
+  defer remove()
+  app.run().expect("run note app")
+}

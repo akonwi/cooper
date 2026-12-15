@@ -1,0 +1,140 @@
+use go:cooper-site/ffi/markdown
+use cooper-site/site
+use dope
+use dope/html as h
+use dram
+use go:html as gohtml
+use go:os
+use go:regexp
+use go:strings
+
+struct Page {
+  route: Str,
+  file: Str,
+  label: Str,
+}
+
+let pages = [
+  Page{
+    route: "/docs/",
+    file: "docs/README.md",
+    label: "Overview",
+  },
+  Page{
+    route: "/docs/getting-started/",
+    file: "docs/getting-started.md",
+    label: "Getting started",
+  },
+  Page{
+    route: "/docs/building-interfaces/",
+    file: "docs/building-interfaces.md",
+    label: "Controls, layout, and focus",
+  },
+  Page{
+    route: "/docs/declarative/",
+    file: "docs/declarative.md",
+    label: "Declarative components",
+  },
+  Page{
+    route: "/docs/keymaps/",
+    file: "docs/keymaps.md",
+    label: "Commands and keymaps",
+  },
+  Page{
+    route: "/docs/api-reference/",
+    file: "docs/api-reference.md",
+    label: "API reference",
+  },
+]
+
+let heading = regexp::MustCompile("<h2 id=\"([^\"]+)\">(.*?)</h2>")
+let tag = regexp::MustCompile("<[^>]+>")
+
+fn register(app: &mut dram::App) {
+  let routes: &mut [Str: Str] = &mut [:]
+  for page in pages {
+    routes.set(page.file, page.route)
+  }
+  for page in pages {
+    app.get(page.route, fn(request: dram::Request, response: &mut dram::Response) {
+      let root = strings::Repeat("../", strings::Count(page.route, "/") - 1)
+      match render(page, root, routes.*) {
+        ok(document) => dope::page(response, document),
+        err(error) => response.text(500, error),
+      }
+    })
+  }
+}
+
+private fn render(page: Page, root: Str, routes: [Str: Str]) h::Html!Str {
+  let source = try os::ReadFile("../{page.file}") -> e { Result::err("could not read {page.file}: {e}") }
+  let markup = try markdown::Render(Str::from(source), page.file, root, site::github, routes) -> e {
+    Result::err("could not render {page.file}: {e}")
+  }
+  let links = page_links(page, root)
+  let sections = section_links(markup)
+  let content = h::main(
+    id: "main",
+    class: "container docs-layout",
+    attrs: [h::attr("tabindex", "-1")],
+    children: [
+      h::aside(
+        class: "docs-sidebar docs-links",
+        children: [
+          h::nav(aria_label: "Documentation", children: [links]),
+          h::details(
+            class: "doc-contents",
+            children: [
+              h::summary(text: "On this page"),
+              h::nav(aria_label: "On this page", children: [sections]),
+            ],
+          ),
+        ],
+      ),
+      h::article(class: "doc", children: [h::raw(markup)]),
+    ],
+  )
+  let menu = h::div(
+    class: "docs-menu docs-links",
+    attrs: [h::flag("data-compact")],
+    children: [
+      h::div(role: "group", aria_label: "Documentation", children: [links]),
+      h::div(
+        role: "group",
+        aria_label: "On this page",
+        class: "docs-menu-sections",
+        children: [h::p(text: "On this page", attrs: [h::aria("hidden", "true")]), sections],
+      ),
+    ],
+  )
+  Result::ok(site::layout("{page.label} · Cooper", root, menu, content))
+}
+
+private fn page_links(current: Page, root: Str) h::Html {
+  h::ul(
+    children: [
+      h::each(pages, fn(page: Page) h::Html {
+        h::li(
+          children: [
+            h::a(
+              href: "{root}{strings::TrimPrefix(page.route, "/")}",
+              text: page.label,
+              attrs: [h::attr_if(page.route == current.route, h::aria("current", "page"))],
+            ),
+          ],
+        )
+      }),
+    ],
+  )
+}
+
+private fn section_links(markup: Str) h::Html {
+  let sections = heading.FindAllStringSubmatch(markup, -1)
+  let links: &mut [h::Html] = &mut []
+  for section in sections {
+    let id = section.at(1).or("")
+    let label = gohtml::UnescapeString(tag.ReplaceAllString(section.at(2).or(""), ""))
+    links.push(h::li(children: [h::a(href: "#{id}", text: label)]))
+  }
+  h::ul(children: links.*)
+}

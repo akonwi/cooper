@@ -9,6 +9,12 @@ imports are added only for specialized APIs such as animation and terminal
 progress. Most examples use blocking `run()`; the lifecycle example demonstrates
 nonblocking startup.
 
+## First app
+
+[`first_app.ard`](first_app.ard) is the greeting form from [Getting started](../docs/getting-started.md).
+Run `ard run first_app.ard`, type a name, and press Enter to update the greeting.
+Press Ctrl+C to quit.
+
 ## Quickstart
 
 `quickstart.ard` recreates OpenTUI's imperative quickstart with nested styled

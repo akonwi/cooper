@@ -1,0 +1,21 @@
+use cooper
+use cooper/ui
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let runtime = app.context
+
+  let form = ui::box(runtime, styles: ui::style(gap: ui::cells(1)))
+  let name = ui::input(runtime, placeholder: "Type your name")
+  let greeting = ui::text(runtime, content: "Press Enter to say hello.")
+  form.add(name)
+  form.add(greeting)
+  app.root.add(form)
+  name.focus()
+
+  let _ = name.on_submit(fn(value: Str) {
+    greeting.set_content("Hello, {value}!")
+  })
+  app.run().expect("run greeting app")
+}

@@ -1,0 +1,168 @@
+use ard/testing
+
+use cooper/cui
+use cooper/cui/renderer
+use cooper/testing as headless
+use cooper/ui
+
+struct Counts {
+  keys: Int,
+  renders: Int,
+  rows: Int,
+}
+struct Model {
+  source: cui::VirtualListSource<Int>,
+  ref: &mut cui::VirtualListRef,
+  counts: &mut Counts,
+  label: Str,
+  estimate: Int,
+  height: Int?,
+}
+struct Props {
+  model: &mut Model,
+}
+struct Screen {
+  model: &mut Model,
+}
+private fn screen(props: &mut Props) &mut Screen {
+  &mut Screen{model: props.model}
+}
+impl cui::Component for Screen {
+  fn mut render() cui::View {
+    self.model.counts.renders =+ 1
+    let label = self.model.label
+    cui::virtual_list_from(
+      self.model.source,
+      render_item: fn(id: Int) cui::View {
+        self.model.counts.rows =+ 1
+        cui::text("{label}:{id}")
+      },
+      estimated_height: self.model.estimate,
+      row_height: self.model.height,
+      overscan: 0,
+      ref: self.model.ref,
+      styles: ui::style(width: ui::percent(100.0), height: ui::percent(100.0)),
+    )
+  }
+}
+private fn prepare(items: [Int], counts: &mut Counts) cui::VirtualListSource<Int> {
+  cui::virtual_list_source(items, item_key: fn(id: Int) Str {
+    counts.keys =+ 1
+    id.to_str()
+  })
+}
+private fn model(items: [Int], height: Int?) &mut Model {
+  let counts = &mut Counts{
+    keys: 0,
+    renders: 0,
+    rows: 0,
+  }
+  &mut Model{
+    source: prepare(items, counts),
+    ref: cui::virtual_list_ref(),
+    counts,
+    label: "row",
+    estimate: 1,
+    height,
+  }
+}
+private fn items(count: Int) &mut [Int] {
+  let values = &mut List::new<Int>()
+  for mut i = 0; i < count; i =+ 1 {
+    values.push(i)
+  }
+  values
+}
+
+test fn prepared_items_do_no_key_work_on_wheel_and_use_the_latest_renderer() Void!Str {
+  for count in [100, 10000] {
+    let app = headless::new(30, 8)
+    defer app.destroy()
+    let values = items(count)
+    let data = model(values.*, 1)
+    let mounted = renderer::mount(app.context, app.root, cui::child(screen, Props{model: data}))
+    defer mounted.destroy()
+    app.flush()
+    let before = data.counts.renders
+    let initial_rows = data.counts.rows
+    // Changed aliases cannot leak into rows built lazily from the snapshot.
+    values.set(3, -1)
+    app.scroll(1, 1, 1)
+    app.flush()
+    let list = data.ref.current.expect("mounted list")
+    try testing::assert(
+      data.counts.renders > before and data.counts.keys == count and data.counts.rows - initial_rows < 40,
+      "An owner wheel rerender builds viewport rows without collecting any keys",
+    )
+    try testing::assert(
+      list.scroll_top() == 3 and app.frame().text().starts_with("row:3 "),
+      "Wheel scrolling paints the prepared snapshot, not the mutated input list",
+    )
+    mounted.update(fn() {
+      data.label = "updated"
+    })
+    app.flush()
+    try testing::assert(
+      app.frame().text().starts_with("updated:3 ") and data.counts.keys == count,
+      "Current row closure updates without preparing new data or losing position",
+    )
+  }
+  Result::ok(())
+}
+
+test fn replacing_prepared_items_preserves_anchor_and_updates_offscreen_keys() Void!Str {
+  let app = headless::new(30, 8)
+  defer app.destroy()
+  let values = items(100)
+  let data = model(values.*, 1)
+  let mounted = renderer::mount(app.context, app.root, cui::child(screen, Props{model: data}))
+  defer mounted.destroy()
+  app.flush()
+  let list = data.ref.current.expect("mounted list")
+  try testing::assert(list.scroll_to_key("17"), "Original offscreen anchor exists")
+  app.flush()
+  mounted.update(fn() {
+    values.swap(17, 45)
+    values.set(90, 9000)
+    data.source = prepare(values.*, data.counts)
+  })
+  app.flush()
+  try testing::assert(
+    data.counts.keys == 200 and list.scroll_top() == 45 and app.frame().text().starts_with("row:17 "),
+    "A same-size source replacement rebuilds positions and preserves the reordered anchor",
+  )
+  try testing::assert(
+    (not list.scroll_to_key("90")) and list.scroll_to_key("9000"),
+    "Offscreen key changes are indexed",
+  )
+  app.flush()
+  testing::assert(
+    app.frame().text().starts_with("row:9000 "),
+    "New target paints from the replacement snapshot",
+  )
+}
+
+test fn prepared_item_reuse_applies_changed_height_settings() Void!Str {
+  let app = headless::new(30, 8)
+  defer app.destroy()
+  let values = items(100)
+  let data = model(values.*, Maybe::new<Int>())
+  let mounted = renderer::mount(app.context, app.root, cui::child(screen, Props{model: data}))
+  defer mounted.destroy()
+  app.flush()
+  let list = data.ref.current.expect("mounted list")
+  try testing::assert(list.total_height() == 100, "Initial extent uses one-cell rows")
+  mounted.update(fn() {
+    data.estimate = 2
+  })
+  app.flush()
+  try testing::assert(list.total_height() == 192, "Updated estimates affect unmeasured rows only")
+  mounted.update(fn() {
+    data.height = Maybe::new(3)
+  })
+  app.flush()
+  testing::assert(
+    list.total_height() == 300 and data.counts.keys == 100,
+    "New fixed height resets measurements without key work",
+  )
+}

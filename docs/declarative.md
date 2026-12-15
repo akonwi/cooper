@@ -594,7 +594,29 @@ Give the list a bounded viewport through its parent layout or `styles`. Keys
 must be unique across the collection. The builder runs only for mounted rows:
 the viewport, overscan, and any offscreen row retaining keyboard focus.
 
-Both tuning parameters are optional and measured in terminal rows:
+For large lists whose owner rerenders during scrolling, prepare the items when
+loading or changing them, and store the `cui::VirtualListSource<Comment>` in
+owner state:
+
+```ard
+let source = cui::virtual_list_source(comments, item_key: fn(comment: Comment) Str {
+  comment.id.to_str()
+})
+// On each render, pass the retained source and the current row builder.
+cui::virtual_list_from(source, render_item: fn(comment: Comment) cui::View {
+  cui::text(comment.body, selectable: true)
+})
+```
+
+`virtual_list_from` accepts the same options as `virtual_list`. It reuses the
+mounted key index while the source and sizing settings stay unchanged, and
+uses the latest row builder, styles, and callbacks. Prepare a new source when
+item values or order change, or when anything used to compute the keys changes.
+The source snapshots the list shallowly: it copies the elements, not the data
+behind references they contain. Preparing inside every render offers no savings.
+For a one-off or small list, `virtual_list` prepares the source for you.
+
+Sizing options are optional and measured in terminal rows:
 
 - `estimated_height`: 6 by default; positive initial height for unmeasured items.
 - `overscan`: 12 by default on each side; zero is supported.

@@ -49,6 +49,31 @@ let text_area = view::text_area
 let select_input = view::select_input
 let tab_select = view::tab_select
 
+// Construct with virtual_list_source; keep this value across owner renders.
+struct VirtualListSource<$T> {
+  internal_snapshot: Any,
+}
+
+private struct VirtualListSnapshot<$T> {
+  keys: &[Str],
+  items: [$T],
+}
+
+// Capture the item order and keys once. The snapshot is shallow: references
+// inside items are not cloned. Prepare a new source when items or keys change.
+fn virtual_list_source(items: [$T], item_key: fn($T) Str) VirtualListSource<$T> {
+  let keys = &mut List::new<Str>()
+  let snapshot = &mut List::new<$T>()
+  for item in items {
+    keys.push(item_key(item))
+    snapshot.push(item)
+  }
+  let ordered_keys = keys.*
+  VirtualListSource<$T>{
+    internal_snapshot: &VirtualListSnapshot<$T>{keys: &ordered_keys, items: snapshot.*},
+  }
+}
+
 // Items are data; only the active range is turned into views. Heights and
 // overscan are terminal cells, not item counts. Keys are stable and unique.
 // sticky_scroll enables following growth at one vertical edge until the user
@@ -71,21 +96,57 @@ fn virtual_list(
   sticky_scroll: ScrollEdge?,
   on_update: fn(VirtualListUpdate, Context)?,
 ) View {
-  let estimate = estimated_height.or(6)
-  let extra = overscan.or(12)
-  if estimate <= 0 or extra < 0 or row_height.or(1) <= 0 {
+  validate_virtual_list_size(estimated_height.or(6), overscan.or(12), row_height)
+  virtual_list_from(
+    virtual_list_source(items, item_key),
+    render_item,
+    estimated_height: estimated_height,
+    overscan: overscan,
+    row_height: row_height,
+    scrollbar_options: scrollbar_options,
+    key: key,
+    styles: styles,
+    ref: ref,
+    on_key: on_key,
+    on_mouse: on_mouse,
+    sticky_scroll: sticky_scroll,
+    on_update: on_update,
+  )
+}
+
+private fn validate_virtual_list_size(estimate: Int, overscan: Int, row_height: Int?) {
+  if estimate <= 0 or overscan < 0 or row_height.or(1) <= 0 {
     panic("VirtualList heights must be positive and overscan non-negative")
   }
-  let keys = &mut List::new<Str>()
-  let snapshot = &mut List::new<$T>()
-  for item in items {
-    keys.push(item_key(item))
-    snapshot.push(item)
-  }
+}
+
+// Same virtual list and options, with independently retained item data.
+fn virtual_list_from(
+  items: VirtualListSource<$T>,
+  render_item: fn($T) View,
+  estimated_height: Int?,
+  overscan: Int?,
+  row_height: Int?,
+  scrollbar_options: ui::ScrollbarOptions?,
+  key: Str?,
+  styles: ui::Style?,
+  ref: (&mut VirtualListRef)?,
+  on_key: fn(&mut event::KeyEvent, Context)?,
+  on_mouse: fn(&mut event::MouseEvent, Context)?,
+  sticky_scroll: ScrollEdge?,
+  on_update: fn(VirtualListUpdate, Context)?,
+) View {
+  let estimate = estimated_height.or(6)
+  let extra = overscan.or(12)
+  validate_virtual_list_size(estimate, extra, row_height)
+  let snapshot = unsafe::cast<&VirtualListSnapshot<$T>>(
+    items.internal_snapshot,
+  ).expect("VirtualListSource must come from virtual_list_source")
   let source = &mut virtual::Source{
-    keys: keys.*,
+    keys: snapshot.keys.*,
+    key_snapshot: Maybe::new(snapshot.keys),
     build: fn(index: Int) View {
-      render_item(snapshot.at(index).expect("virtual row index"))
+      render_item(snapshot.items.at(index).expect("virtual row index"))
     },
     estimate,
     overscan: extra,

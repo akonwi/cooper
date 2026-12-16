@@ -10,12 +10,23 @@ use cooper/runtime
 use cooper/ui/box
 use cooper/ui/color
 use cooper/ui/geometry
+use cooper/ui/rich_text
 use cooper/ui/selection
 use cooper/ui/style as layout_style
 use go:math
 use go:strings
 use go:uucode as unicode
 use go:vaxis
+
+// Keep the direct text module API alongside the ui facade.
+type SpanStyle = rich_text::SpanStyle
+type Span = rich_text::Span
+type StyledText = rich_text::StyledText
+type TextContent = rich_text::TextContent
+
+let span_style = rich_text::span_style
+let span = rich_text::span
+let styled_text = rich_text::styled_text
 
 struct TextStyle {
   foreground: color::Color?,
@@ -68,25 +79,6 @@ fn style(
 }
 
 let default_style = style()
-
-struct SpanStyle {
-  foreground: color::Color?,
-  background: color::Color?,
-  bold: Bool?,
-  dim: Bool?,
-  italic: Bool?,
-  underline: Bool?,
-  blink: Bool?,
-  reverse: Bool?,
-  strike: Bool?,
-  hidden: Bool?,
-}
-
-struct Span {
-  text: Str,
-  style: SpanStyle,
-  link: Str?,
-}
 
 private struct LinkEventState {
   default_prevented: Bool,
@@ -198,75 +190,6 @@ private fn reset_link_state(value: Any) {
   state.last_url = Maybe::new<Str>()
   state.last_press_serial = 0
   state.last_click_epoch = 0
-}
-
-struct StyledText {
-  spans: [Span],
-}
-
-type TextContent = Str | StyledText
-
-fn span_style(
-  foreground: color::Color?,
-  background: color::Color?,
-  bold: Bool?,
-  dim: Bool?,
-  italic: Bool?,
-  underline: Bool?,
-  blink: Bool?,
-  reverse: Bool?,
-  strike: Bool?,
-  hidden: Bool?,
-) SpanStyle {
-  SpanStyle{
-    foreground,
-    background,
-    bold,
-    dim,
-    italic,
-    underline,
-    blink,
-    reverse,
-    strike,
-    hidden,
-  }
-}
-
-private fn valid_link(value: Str) Bool {
-  terminal_events::valid_hyperlink(value)
-}
-
-private fn validate_link(value: Str?) {
-  match value {
-    link => {
-      if not valid_link(link) {
-        panic("Text span links cannot contain terminal control characters")
-      }
-    },
-    _ => (),
-  }
-}
-
-fn span(text: Str, style: SpanStyle?, link: Str?) Span {
-  validate_link(link)
-  Span{
-    text,
-    style: style.or(span_style()),
-    link,
-  }
-}
-
-private fn copy_spans(spans: [Span]) [Span] {
-  let copied = &mut List::new<Span>()
-  for value in spans {
-    validate_link(value.link)
-    copied.push(value)
-  }
-  copied.*
-}
-
-fn styled_text(spans: [Span]) StyledText {
-  StyledText{spans: copy_spans(spans)}
 }
 
 private struct ContentSnapshot {
@@ -2597,8 +2520,14 @@ test fn styled_text_helpers_snapshot_and_resolve_tristate_styles() Void!Str {
     empty_link.link.is_some() and empty_runs.at(0).expect("empty hyperlink run").link.is_none(),
     "Expected empty link preserved as value data without terminal annotation",
   )
-  try testing::assert(valid_link("https://example.com/path"), "Expected ordinary Unicode link data")
-  testing::assert(not valid_link("bad\nlink"), "Expected terminal control rejection")
+  try testing::assert(
+    terminal_events::valid_hyperlink("https://example.com/path"),
+    "Expected ordinary Unicode link data",
+  )
+  testing::assert(
+    not terminal_events::valid_hyperlink("bad\nlink"),
+    "Expected terminal control rejection",
+  )
 }
 
 test fn word_ranges_group_editor_oriented_unicode_classes() Void!Str {

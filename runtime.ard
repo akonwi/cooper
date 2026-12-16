@@ -24,6 +24,7 @@ use cooper/terminal_progress
 use cooper/theme
 use cooper/ui/color
 use cooper/ui/cursor as text_cursor
+use cooper/ui/rich_text
 use cooper/ui/selection as public_selection
 use cooper/ui/style
 use go:math
@@ -2141,15 +2142,8 @@ impl State {
     }
   }
 
-  fn mut append_output(text: Str) Bool {
-    self.append_output_block(screen::internal_output(text))
-  }
-
-  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool {
-    self.append_output_block(screen::internal_styled_output(spans))
-  }
-
-  private fn mut append_output_block(normalized: Str) Bool {
+  fn mut append_output(text: rich_text::TextContent) Bool {
+    let normalized = screen::internal_output(text)
     self.terminal_io.Lock()
     defer self.terminal_io.Unlock()
     self.lifecycle.Lock()
@@ -3520,13 +3514,9 @@ impl keymap::Host for Runtime {
 }
 
 impl Runtime {
-  fn mut append_output(text: Str) Bool {
+  // Append a string or styled text to managed inline/split scrollback.
+  fn mut append_output(text: rich_text::TextContent) Bool {
     internal_state(self).append_output(text)
-  }
-
-  // Append one normalized block to managed inline/split scrollback.
-  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool {
-    internal_state(self).append_styled_output(spans)
   }
 
   fn mut output_blocks_test() [Str] {

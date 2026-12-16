@@ -264,48 +264,54 @@ test fn screen_popup_uses_surface_edge_not_physical_terminal_edge() Void!Str {
   )
 }
 
+private fn indexed_span(text: Str, slot: Int) ui::Span {
+  ui::span(text, style: ui::span_style(foreground: ui::indexed(slot)))
+}
+
 test fn screen_styled_output_normalizes_across_spans_and_scopes_palette_colors() Void!Str {
-  let spans = [
-    screen::OutputSpan{text: "\nblack\r", foreground: Uint8::from(0)},
-    screen::OutputSpan{text: "", foreground: Uint8::from(7)},
-    screen::OutputSpan{text: "\nwhite", foreground: Uint8::from(15)},
-    screen::OutputSpan{text: "hot\r", foreground: Uint8::from(196)},
-    screen::OutputSpan{text: "é\t\x1b[4m\x7f\u009b\n"},
-    screen::OutputSpan{text: "high", foreground: Uint8::from(255)},
-    screen::OutputSpan{text: "\r", foreground: Uint8::from(255)},
-  ]
-  try testing::assert(
-    screen::internal_styled_output(spans) == "\n\x1b[30mblack\x1b[39m\n\x1b[97mwhite\x1b[38;5;196mhot \x1b[39mé  [4m  \n\x1b[38;5;255mhigh \x1b[39m\n",
-    "trusted indexed foreground only, reset before LF and on default",
+  let spans = ui::styled_text(
+    [
+      indexed_span("\nblack\r", 0),
+      indexed_span("", 7),
+      indexed_span("\nwhite", 15),
+      indexed_span("hot\r", 196),
+      ui::span(
+        "é\t\x1b[4m\x7f\u009b\n",
+        style: ui::span_style(foreground: ui::rgb(4, 5, 6), background: ui::indexed(7), hidden: true),
+        link: "https://example.com",
+      ),
+      indexed_span("high", 255),
+      indexed_span("\r", 255),
+    ],
   )
   try testing::assert(
-    screen::internal_styled_output([screen::OutputSpan{text: "\r\n\n", foreground: Uint8::from(8)}]) == "\n\n",
+    screen::internal_output(spans) == "\n\x1b[30mblack\x1b[39m\n\x1b[97mwhite\x1b[38;5;196mhot \x1b[39mé  [4m  \n\x1b[38;5;255mhigh \x1b[39m\n",
+    "only indexed foreground is rendered; reset before LF and on default",
+  )
+  try testing::assert(
+    screen::internal_output(ui::styled_text([indexed_span("\r\n\n", 8)])) == "\n\n",
     "blank lines need no color and keep their original count",
   )
   try testing::assert(
-    screen::internal_styled_output(
-      [
-        screen::OutputSpan{text: "low", foreground: Uint8::from(7)},
-        screen::OutputSpan{text: "bright", foreground: Uint8::from(8)},
-        screen::OutputSpan{text: "indexed", foreground: Uint8::from(16)},
-      ],
+    screen::internal_output(
+      ui::styled_text([indexed_span("low", 7), indexed_span("bright", 8), indexed_span("indexed", 16)]),
     ) == "\x1b[37mlow\x1b[90mbright\x1b[38;5;16mindexed\x1b[39m\n",
     "SGR encoding at palette boundaries",
   )
   let text = "\nA\r\nB\rC\t\x1b[31m\u0085é\r"
   testing::assert(
-    screen::internal_styled_output([screen::OutputSpan{text}]) == screen::internal_output(text),
-    "default spans match plain output",
+    screen::internal_output(ui::styled_text([ui::span(text)])) == screen::internal_output(text),
+    "unstyled spans match plain output",
   )
 }
 
 test fn screen_styled_and_plain_output_share_queue_and_lifecycle() Void!Str {
-  let spans = [screen::OutputSpan{text: "styled", foreground: Uint8::from(1)}]
-  let empty = [screen::OutputSpan{text: "", foreground: Uint8::from(16)}]
+  let spans: ui::TextContent = ui::styled_text([indexed_span("styled", 1)])
+  let empty = ui::styled_text([indexed_span("", 16)])
   for mode in [screen::Mode::alt, screen::Mode::main] {
     let app = headless::new(18, 8, screen: screen::config(mode))
     app.render()
-    try testing::assert(not app.context.append_styled_output(spans), "reject full-height styled output")
+    try testing::assert(not app.context.append_output(spans), "reject full-height styled output")
     app.destroy()
   }
   for mode in [screen::Mode::inline, screen::Mode::split] {
@@ -313,9 +319,9 @@ test fn screen_styled_and_plain_output_share_queue_and_lifecycle() Void!Str {
     defer app.destroy()
     app.render()
     try testing::assert(app.context.append_output("plain before"), "accept plain block")
-    try testing::assert(app.context.append_styled_output(spans), "accept styled block")
-    try testing::assert(app.context.append_styled_output([]), "accept empty list")
-    try testing::assert(app.context.append_styled_output(empty), "accept empty styled text")
+    try testing::assert(app.context.append_output(spans), "accept styled block")
+    try testing::assert(app.context.append_output(ui::styled_text([])), "accept empty list")
+    try testing::assert(app.context.append_output(empty), "accept empty styled text")
     try testing::assert(app.context.append_output("plain after"), "accept following plain block")
     try testing::assert(app.output_blocks().size() == 0, "acceptance is not commitment")
     let _ = app.flush()
@@ -324,15 +330,15 @@ test fn screen_styled_and_plain_output_share_queue_and_lifecycle() Void!Str {
     try testing::assert(blocks.at(0).or("") == "plain before\n", "unchanged plain block")
     try testing::assert(blocks.at(1).or("") == "\x1b[31mstyled\x1b[39m\n", "scoped styled block")
     try testing::assert(blocks.at(2).or("") == "plain after\n", "plain follows styled")
-    try testing::assert(app.context.append_styled_output(spans), "accept before suspend")
+    try testing::assert(app.context.append_output(spans), "accept before suspend")
     try testing::assert(app.suspend(), "suspend app")
     try testing::assert(app.output_blocks().size() == 4, "drain styled output on suspend")
-    try testing::assert(not app.context.append_styled_output(spans), "reject while suspended")
+    try testing::assert(not app.context.append_output(spans), "reject while suspended")
     try testing::assert(app.resume(), "resume app")
-    try testing::assert(app.context.append_styled_output(spans), "accept after resume")
+    try testing::assert(app.context.append_output(spans), "accept after resume")
     app.destroy()
     try testing::assert(app.output_blocks().size() == 5, "drain styled output on destroy")
-    try testing::assert(not app.context.append_styled_output(empty), "reject after destroy")
+    try testing::assert(not app.context.append_output(empty), "reject after destroy")
   }
   Result::ok(())
 }

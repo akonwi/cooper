@@ -6,6 +6,7 @@ use cooper/ui/geometry as geometry_value
 use cooper/ui/grapheme as grapheme_value
 use cooper/ui/image as image_control
 use cooper/ui/input as input_control
+use cooper/ui/rich_text
 use cooper/ui/scroll_box as scroll_box_control
 use cooper/ui/scrollbar as scrollbar_control
 use cooper/ui/select as select_control
@@ -67,10 +68,10 @@ type SelectTabConfig = select_control::TabConfig
 type TabSelect = select_control::TabSelect
 type Text = text_control::Text
 type TextArea = text_area_control::TextArea
-type TextContent = text_control::TextContent
-type StyledText = text_control::StyledText
-type Span = text_control::Span
-type SpanStyle = text_control::SpanStyle
+type TextContent = rich_text::TextContent
+type StyledText = rich_text::StyledText
+type Span = rich_text::Span
+type SpanStyle = rich_text::SpanStyle
 type LinkEvent = text_control::LinkEvent
 type TextStyle = text_control::TextStyle
 type TextWrap = text_control::TextWrap
@@ -121,9 +122,9 @@ let select_input = select_control::new
 let select_option = select_control::option
 let select_tab_config = select_control::tab_config
 let tab_select = select_control::tabs
-let span = text_control::span
-let span_style = text_control::span_style
-let styled_text = text_control::styled_text
+let span = rich_text::span
+let span_style = rich_text::span_style
+let styled_text = rich_text::styled_text
 let text = text_control::new
 let text_area = text_area_control::new
 let text_style = text_control::style

@@ -50,7 +50,7 @@ fn main() {
   app.root.add(status)
   app.root.add(input)
   app.root.add(help)
-  if app.context.append_output("before start") or app.context.append_styled_output([]) {
+  if app.context.append_output("before start") or app.context.append_output(ui::styled_text([])) {
     panic("output must be rejected before start")
   }
   let _ = app.on_key(fn(received: &mut cooper::KeyEvent) {
@@ -68,12 +68,14 @@ fn main() {
         }
         received.stop_propagation()
       } else if received.matches("p", ctrl: true) {
-        if app.context.append_styled_output(
-          [
-            screen::OutputSpan{text: "BASIC ", foreground: Uint8::from(1)},
-            screen::OutputSpan{text: "BRIGHT\r", foreground: Uint8::from(12)},
-            screen::OutputSpan{text: "\nEXT \x1b[2J", foreground: Uint8::from(196)},
-          ],
+        if app.context.append_output(
+          ui::styled_text(
+            [
+              ui::span("BASIC ", style: ui::span_style(foreground: ui::indexed(1))),
+              ui::span("BRIGHT\r", style: ui::span_style(foreground: ui::indexed(12))),
+              ui::span("\nEXT \x1b[2J", style: ui::span_style(foreground: ui::indexed(196))),
+            ],
+          ),
         ) {
           let _ = app.context.append_output("PLAIN AFTER")
         } else {

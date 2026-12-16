@@ -1,0 +1,86 @@
+use cooper/core/terminal_events
+use cooper/ui/color
+
+struct SpanStyle {
+  foreground: color::Color?,
+  background: color::Color?,
+  bold: Bool?,
+  dim: Bool?,
+  italic: Bool?,
+  underline: Bool?,
+  blink: Bool?,
+  reverse: Bool?,
+  strike: Bool?,
+  hidden: Bool?,
+}
+
+struct Span {
+  text: Str,
+  style: SpanStyle,
+  link: Str?,
+}
+
+struct StyledText {
+  spans: [Span],
+}
+
+type TextContent = Str | StyledText
+
+fn span_style(
+  foreground: color::Color?,
+  background: color::Color?,
+  bold: Bool?,
+  dim: Bool?,
+  italic: Bool?,
+  underline: Bool?,
+  blink: Bool?,
+  reverse: Bool?,
+  strike: Bool?,
+  hidden: Bool?,
+) SpanStyle {
+  SpanStyle{
+    foreground,
+    background,
+    bold,
+    dim,
+    italic,
+    underline,
+    blink,
+    reverse,
+    strike,
+    hidden,
+  }
+}
+
+private fn validate_link(value: Str?) {
+  match value {
+    link => {
+      if not terminal_events::valid_hyperlink(link) {
+        panic("Text span links cannot contain terminal control characters")
+      }
+    },
+    _ => (),
+  }
+}
+
+fn span(text: Str, style: SpanStyle?, link: Str?) Span {
+  validate_link(link)
+  Span{
+    text,
+    style: style.or(span_style()),
+    link,
+  }
+}
+
+private fn copy_spans(spans: [Span]) [Span] {
+  let copied = &mut List::new<Span>()
+  for value in spans {
+    validate_link(value.link)
+    copied.push(value)
+  }
+  copied.*
+}
+
+fn styled_text(spans: [Span]) StyledText {
+  StyledText{spans: copy_spans(spans)}
+}

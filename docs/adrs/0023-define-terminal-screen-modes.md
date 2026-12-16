@@ -156,38 +156,34 @@ scroll region. This boundary needs a dedicated backend test.
 
 ### Managed output, not process-wide capture
 
-Runtime exposes plain and styled managed output for both bounded modes:
+Both bounded modes use one Runtime method for plain and styled managed output:
 
 ```ard
-// In cooper/screen:
-struct OutputSpan {
-  text: Str,
-  foreground: Uint8?,
-}
-
 impl Runtime {
-  fn mut append_output(text: Str) Bool
-  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool
+  fn mut append_output(text: ui::TextContent) Bool
 }
 ```
 
-Each call appends a complete plain-text block above the live UI, not a retained
-Node. Preserve LF, normalize CRLF to LF, replace other C0/C1 controls and DEL
-with spaces, and terminate a nonempty block with LF if it lacks one. An empty
-block is a no-op. In particular, ANSI escapes and bare carriage returns are not
-terminal commands; this is not a raw-byte or progress-line rewriting API.
+As with `ui::text`, callers can pass a plain `Str` or use
+`ui::styled_text([ui::span(...)])` for styled and unstyled spans in the same
+block. Each call appends one block above the live UI, not a retained Node.
+Cooper preserves LF, normalizes CRLF to LF, and replaces other C0/C1 controls
+and DEL with spaces. Nonempty blocks end with LF; empty blocks are no-ops.
+ANSI escapes and bare carriage returns are not terminal commands.
 
 Styled output uses the same normalization across the entire block, including
-CRLF split across spans. A foreground is a slot in the terminal's indexed palette
-(0–255), not a fixed RGB value. Omit it for the terminal default. Cooper alone
-inserts foreground SGR and restores the default before each LF when a color is
-active. Subsequent output and the retained UI do not inherit the color.
+CRLF split across spans. Scrollback renders indexed foreground colors from
+`ui::indexed(...)` (0–255). An omitted foreground, `ui::terminal_default()`,
+or an RGB foreground uses the terminal default. Other span attributes and
+links are ignored. Cooper alone inserts foreground SGR and restores the default
+before each LF when a color is active. Subsequent output and the retained UI do
+not inherit the color.
 
-Both methods are background-safe, with whole calls ordered by Runtime acceptance.
-They return true when an active inline/split-footer App accepts the block for
+The method is background-safe, with whole calls ordered by Runtime acceptance.
+It returns true when an active inline/split-footer App accepts the block for
 presentation. Nonempty blocks request a frame even when the retained tree has not
-changed. The methods return false before start, while suspended, while stopping,
-after destruction, or in either full-height mode. False does not print to a
+changed. It returns false before start, while suspended, while stopping, after
+destruction, or in either full-height mode. False does not print to a
 fallback stream. True is not an acknowledgement from the terminal or a guarantee
 against process failure.
 
@@ -205,8 +201,7 @@ This explicit capability differs from OpenTUI's configured `stdout.write`
 interception, which itself does not capture stderr or bypass writes.
 
 Raw ANSI streams, RGB and other text styling, structured scrollback surfaces,
-automatic stdout capture, and unmanaged split-footer passthrough are deferred. They are not needed
-to establish the selected split-footer rendering behavior.
+automatic stdout capture, and unmanaged split-footer passthrough are deferred.
 
 ### Coordinates, controls, input, and resize
 

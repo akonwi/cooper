@@ -1,3 +1,5 @@
+use cooper/ui/rich_text
+
 enum Mode {
   alt,
   main,
@@ -48,13 +50,6 @@ impl Config {
   }
 }
 
-// Text with an optional slot in the terminal's 0–255 foreground palette.
-// An absent foreground uses the terminal default.
-struct OutputSpan {
-  text: Str,
-  foreground: Uint8?,
-}
-
 private struct OutputRenderer {
   output: [Rune],
   foreground: Uint8?,
@@ -94,19 +89,37 @@ impl OutputRenderer {
   }
 }
 
-fn internal_output(text: Str) Str {
-  internal_styled_output([OutputSpan{text}])
+fn internal_output(text: rich_text::TextContent) Str {
+  let spans = match text {
+    Str(value) => [rich_text::span(value)],
+    StyledText(value) => value.spans,
+  }
+  render_output(spans)
+}
+
+private fn indexed_foreground(style: rich_text::SpanStyle) Uint8? {
+  match style.foreground {
+    color => {
+      if color.terminal_default {
+        Maybe::new<Uint8>()
+      } else {
+        color.index
+      }
+    },
+    _ => Maybe::new<Uint8>(),
+  }
 }
 
 // Normalize the entire block before interpreting any text as terminal output.
 // Carry a pending CR across spans (including its foreground if it becomes a
 // space). Only the renderer emits SGR; each LF leaves the foreground default.
-fn internal_styled_output(spans: [OutputSpan]) Str {
+private fn render_output(spans: [rich_text::Span]) Str {
   let renderer = &mut OutputRenderer{output: []}
   mut carriage = false
   mut carriage_foreground = Maybe::new<Uint8>()
   mut newline = false
   for span in spans {
+    let foreground = indexed_foreground(span.style)
     for character in span.text {
       newline = character == '\n'
       if carriage and not newline {
@@ -116,11 +129,11 @@ fn internal_styled_output(spans: [OutputSpan]) Str {
       if newline {
         renderer.line()
       } else if carriage {
-        carriage_foreground = span.foreground
+        carriage_foreground = foreground
       } else if character < ' ' or character >= '\x7f' and character <= '\u009f' {
-        renderer.character(' ', span.foreground)
+        renderer.character(' ', foreground)
       } else {
-        renderer.character(character, span.foreground)
+        renderer.character(character, foreground)
       }
     }
   }

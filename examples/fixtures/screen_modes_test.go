@@ -232,3 +232,54 @@ func TestScreenResizeAndFullHeightFooter(t *testing.T) {
 		})
 	}
 }
+
+// Look at the emulator's cells, not just the bytes emitted by Cooper: Vaxis
+// owns insertion, scrolling, and painting the retained footer after output.
+func assertScreenForeground(t *testing.T, vt *term.Model, text string, col int, want vaxis.Color) {
+	t.Helper()
+	row := waitScreen(t, vt, text)
+	for _, cell := range vt.Snapshot().Cells {
+		if cell.Row == row && cell.Col == col {
+			if cell.Cell.Foreground != want {
+				t.Fatalf("%q col %d foreground = %#v, want %#v", text, col, cell.Cell.Foreground, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing cell for %q at (%d,%d)", text, col, row)
+}
+
+func TestScreenStyledOutput(t *testing.T) {
+	for _, mode := range []string{"inline", "split"} {
+		t.Run(mode, func(t *testing.T) {
+			vt, closed := screenApp(t, mode, 7, 4)
+			assertScreenForeground(t, vt, "SCREEN READY", 0, 0)
+			key(vt, 'o', true)
+			if footer := waitScreen(t, vt, "OUTPUT 1"); footer != 3 {
+				t.Fatalf("footer is not pinned before styled output: row %d", footer)
+			}
+			key(vt, 'p', true)
+			waitScreen(t, vt, "PLAIN AFTER")
+			waitCursor(t, vt, 4, 7)
+			assertScreenForeground(t, vt, "BASIC BRIGHT", 0, vaxis.IndexColor(1))
+			assertScreenForeground(t, vt, "BASIC BRIGHT", 6, vaxis.IndexColor(12))
+			// A raw CSI 2 J would clear the display instead of leaving these cells.
+			assertScreenForeground(t, vt, "EXT  [2J", 5, vaxis.IndexColor(196))
+			assertScreenForeground(t, vt, "PLAIN AFTER", 0, 0)
+			assertScreenForeground(t, vt, "OUTPUT 1", 0, 0)
+			key(vt, 'o', true)
+			waitScreen(t, vt, "OUTPUT 2")
+			for _, line := range vt.Rows() {
+				if strings.Contains(line, "BASIC BRIGHT") {
+					t.Fatalf("styled row should have scrolled into history: %q", vt.Rows())
+				}
+			}
+			quitScreen(t, vt, closed)
+			vt.Resize(48, 24)
+			assertScreenForeground(t, vt, "BASIC BRIGHT", 6, vaxis.IndexColor(12))
+			assertScreenForeground(t, vt, "EXT  [2J", 0, vaxis.IndexColor(196))
+			assertScreenForeground(t, vt, "final output", 0, 0)
+			assertScreenForeground(t, vt, "SHELL RESTORED", 0, 0)
+		})
+	}
+}

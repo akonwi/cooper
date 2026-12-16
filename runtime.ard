@@ -2142,7 +2142,14 @@ impl State {
   }
 
   fn mut append_output(text: Str) Bool {
-    let normalized = screen::internal_output(text)
+    self.append_output_block(screen::internal_output(text))
+  }
+
+  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool {
+    self.append_output_block(screen::internal_styled_output(spans))
+  }
+
+  private fn mut append_output_block(normalized: Str) Bool {
     self.terminal_io.Lock()
     defer self.terminal_io.Unlock()
     self.lifecycle.Lock()
@@ -3515,6 +3522,11 @@ impl keymap::Host for Runtime {
 impl Runtime {
   fn mut append_output(text: Str) Bool {
     internal_state(self).append_output(text)
+  }
+
+  // Append one normalized block to managed inline/split scrollback.
+  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool {
+    internal_state(self).append_styled_output(spans)
   }
 
   fn mut output_blocks_test() [Str] {

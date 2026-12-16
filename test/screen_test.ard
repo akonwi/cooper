@@ -263,3 +263,76 @@ test fn screen_popup_uses_surface_edge_not_physical_terminal_edge() Void!Str {
     "popup hit coordinates remain surface-local",
   )
 }
+
+test fn screen_styled_output_normalizes_across_spans_and_scopes_palette_colors() Void!Str {
+  let spans = [
+    screen::OutputSpan{text: "\nblack\r", foreground: Uint8::from(0)},
+    screen::OutputSpan{text: "", foreground: Uint8::from(7)},
+    screen::OutputSpan{text: "\nwhite", foreground: Uint8::from(15)},
+    screen::OutputSpan{text: "hot\r", foreground: Uint8::from(196)},
+    screen::OutputSpan{text: "é\t\x1b[4m\x7f\u009b\n"},
+    screen::OutputSpan{text: "high", foreground: Uint8::from(255)},
+    screen::OutputSpan{text: "\r", foreground: Uint8::from(255)},
+  ]
+  try testing::assert(
+    screen::internal_styled_output(spans) == "\n\x1b[30mblack\x1b[39m\n\x1b[97mwhite\x1b[38;5;196mhot \x1b[39mé  [4m  \n\x1b[38;5;255mhigh \x1b[39m\n",
+    "trusted indexed foreground only, reset before LF and on default",
+  )
+  try testing::assert(
+    screen::internal_styled_output([screen::OutputSpan{text: "\r\n\n", foreground: Uint8::from(8)}]) == "\n\n",
+    "blank lines need no color and keep their original count",
+  )
+  try testing::assert(
+    screen::internal_styled_output(
+      [
+        screen::OutputSpan{text: "low", foreground: Uint8::from(7)},
+        screen::OutputSpan{text: "bright", foreground: Uint8::from(8)},
+        screen::OutputSpan{text: "indexed", foreground: Uint8::from(16)},
+      ],
+    ) == "\x1b[37mlow\x1b[90mbright\x1b[38;5;16mindexed\x1b[39m\n",
+    "SGR encoding at palette boundaries",
+  )
+  let text = "\nA\r\nB\rC\t\x1b[31m\u0085é\r"
+  testing::assert(
+    screen::internal_styled_output([screen::OutputSpan{text}]) == screen::internal_output(text),
+    "default spans match plain output",
+  )
+}
+
+test fn screen_styled_and_plain_output_share_queue_and_lifecycle() Void!Str {
+  let spans = [screen::OutputSpan{text: "styled", foreground: Uint8::from(1)}]
+  let empty = [screen::OutputSpan{text: "", foreground: Uint8::from(16)}]
+  for mode in [screen::Mode::alt, screen::Mode::main] {
+    let app = headless::new(18, 8, screen: screen::config(mode))
+    app.render()
+    try testing::assert(not app.context.append_styled_output(spans), "reject full-height styled output")
+    app.destroy()
+  }
+  for mode in [screen::Mode::inline, screen::Mode::split] {
+    let app = headless::new(18, 8, screen: screen::config(mode, height: 2))
+    defer app.destroy()
+    app.render()
+    try testing::assert(app.context.append_output("plain before"), "accept plain block")
+    try testing::assert(app.context.append_styled_output(spans), "accept styled block")
+    try testing::assert(app.context.append_styled_output([]), "accept empty list")
+    try testing::assert(app.context.append_styled_output(empty), "accept empty styled text")
+    try testing::assert(app.context.append_output("plain after"), "accept following plain block")
+    try testing::assert(app.output_blocks().size() == 0, "acceptance is not commitment")
+    let _ = app.flush()
+    let blocks = app.output_blocks()
+    try testing::assert(blocks.size() == 3, "commit each nonempty block once")
+    try testing::assert(blocks.at(0).or("") == "plain before\n", "unchanged plain block")
+    try testing::assert(blocks.at(1).or("") == "\x1b[31mstyled\x1b[39m\n", "scoped styled block")
+    try testing::assert(blocks.at(2).or("") == "plain after\n", "plain follows styled")
+    try testing::assert(app.context.append_styled_output(spans), "accept before suspend")
+    try testing::assert(app.suspend(), "suspend app")
+    try testing::assert(app.output_blocks().size() == 4, "drain styled output on suspend")
+    try testing::assert(not app.context.append_styled_output(spans), "reject while suspended")
+    try testing::assert(app.resume(), "resume app")
+    try testing::assert(app.context.append_styled_output(spans), "accept after resume")
+    app.destroy()
+    try testing::assert(app.output_blocks().size() == 5, "drain styled output on destroy")
+    try testing::assert(not app.context.append_styled_output(empty), "reject after destroy")
+  }
+  Result::ok(())
+}

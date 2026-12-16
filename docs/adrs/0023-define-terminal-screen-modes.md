@@ -156,11 +156,18 @@ scroll region. This boundary needs a dedicated backend test.
 
 ### Managed output, not process-wide capture
 
-Add one Runtime capability for both bounded modes:
+Runtime exposes plain and styled managed output for both bounded modes:
 
 ```ard
+// In cooper/screen:
+struct OutputSpan {
+  text: Str,
+  foreground: Uint8?,
+}
+
 impl Runtime {
   fn mut append_output(text: Str) Bool
+  fn mut append_styled_output(spans: [screen::OutputSpan]) Bool
 }
 ```
 
@@ -170,13 +177,19 @@ with spaces, and terminate a nonempty block with LF if it lacks one. An empty
 block is a no-op. In particular, ANSI escapes and bare carriage returns are not
 terminal commands; this is not a raw-byte or progress-line rewriting API.
 
-The method is background-safe, with whole calls ordered by Runtime acceptance.
-It returns true when an active inline/split-footer App accepts the block for
-presentation. Acceptance requests a frame even when the retained tree has not
-changed. It returns false before start, while suspended, while stopping, after
-destruction, or in either full-height mode. False does not print to a fallback
-stream. True is not an acknowledgement from the terminal or a guarantee against
-process failure.
+Styled output uses the same normalization across the entire block, including
+CRLF split across spans. A foreground is a slot in the terminal's indexed palette
+(0–255), not a fixed RGB value. Omit it for the terminal default. Cooper alone
+inserts foreground SGR and restores the default before each LF when a color is
+active. Subsequent output and the retained UI do not inherit the color.
+
+Both methods are background-safe, with whole calls ordered by Runtime acceptance.
+They return true when an active inline/split-footer App accepts the block for
+presentation. Nonempty blocks request a frame even when the retained tree has not
+changed. The methods return false before start, while suspended, while stopping,
+after destruction, or in either full-height mode. False does not print to a
+fallback stream. True is not an acknowledgement from the terminal or a guarantee
+against process failure.
 
 Runtime serializes acceptance against suspend and destroy. Graceful suspension
 and destruction drain accepted output before releasing the surface; later calls
@@ -191,8 +204,8 @@ applications may use ordinary terminal output or run another foreground program.
 This explicit capability differs from OpenTUI's configured `stdout.write`
 interception, which itself does not capture stderr or bypass writes.
 
-Raw ANSI streams, structured scrollback surfaces, automatic stdout capture, and
-an unmanaged split-footer passthrough variant are deferred. They are not needed
+Raw ANSI streams, RGB and other text styling, structured scrollback surfaces,
+automatic stdout capture, and unmanaged split-footer passthrough are deferred. They are not needed
 to establish the selected split-footer rendering behavior.
 
 ### Coordinates, controls, input, and resize
@@ -314,6 +327,8 @@ PTY tests must pre-seed distinguishable shell lines and exercise:
   region sizes; preceding output must survive.
 - Enough appended output to fill the viewport and pin a footer; every output
   block appears once and old UI frames do not leak into history.
+- Indexed foregrounds survive scrolling, span text cannot execute escape
+  sequences, and color does not bleed into subsequent text or the retained UI.
 - A footer equal to terminal height, including one-row terminals.
 - Clear and preserve policies, clean prompt placement, pre-start destruction,
   normal shutdown, Ctrl+C/signals, repeated cleanup, and terminal-mode restoration.

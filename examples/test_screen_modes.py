@@ -5,6 +5,7 @@ Unlike the basic Screen smoke-test model, this peer supports cursor reports,
 saved cursor state, resize/reflow, alternate buffers, and scrollback.
 """
 
+import errno
 import os
 import re
 import select
@@ -42,6 +43,17 @@ def lifecycle(binary, scenario):
             done, current = os.waitpid(pid, os.WNOHANG)
             if done == pid:
                 status = current
+                # The child can exit with cleanup bytes still queued on the PTY.
+                while select.select([fd], [], [], 0)[0]:
+                    try:
+                        data = os.read(fd, 65536)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break  # Linux PTY EOF
+                    if not data:
+                        break
+                    output.extend(data)
                 break
         assert status == 0, (scenario, status, bytes(output))
         assert b"LIFECYCLE RESTORED" in output, (scenario, bytes(output))

@@ -48,31 +48,87 @@ impl Config {
   }
 }
 
-fn internal_output(text: Str) Str {
-  mut output = ""
-  mut carriage = false
-  mut newline = false
-  for character in text {
-    if carriage and character != '\n' {
-      output = "{output} "
+// Text with an optional slot in the terminal's 0–255 foreground palette.
+// An absent foreground uses the terminal default.
+struct OutputSpan {
+  text: Str,
+  foreground: Uint8?,
+}
+
+private struct OutputRenderer {
+  output: [Rune],
+  foreground: Uint8?,
+}
+
+impl OutputRenderer {
+  private fn mut set_foreground(foreground: Uint8?) {
+    if foreground != self.foreground {
+      let sgr = match foreground {
+        index => {
+          let slot = Int::from(index)
+          if slot < 8 {
+            "\x1b[{30 + slot}m"
+          } else if slot < 16 {
+            "\x1b[{90 + slot - 8}m"
+          } else {
+            "\x1b[38;5;{slot}m"
+          }
+        },
+        _ => "\x1b[39m",
+      }
+      for character in sgr {
+        self.output.push(character)
+      }
+      self.foreground = foreground
     }
-    carriage = character == '\r'
-    newline = character == '\n'
-    if newline {
-      output = "{output}\n"
-    } else if not carriage {
-      if character < ' ' or character >= '\x7f' and character <= '\u009f' {
-        output = "{output} "
+  }
+
+  fn mut character(character: Rune, foreground: Uint8?) {
+    self.set_foreground(foreground)
+    self.output.push(character)
+  }
+
+  fn mut line() {
+    self.set_foreground(Maybe::new<Uint8>())
+    self.output.push('\n')
+  }
+}
+
+fn internal_output(text: Str) Str {
+  internal_styled_output([OutputSpan{text}])
+}
+
+// Normalize the entire block before interpreting any text as terminal output.
+// Carry a pending CR across spans (including its foreground if it becomes a
+// space). Only the renderer emits SGR; each LF leaves the foreground default.
+fn internal_styled_output(spans: [OutputSpan]) Str {
+  let renderer = &mut OutputRenderer{output: []}
+  mut carriage = false
+  mut carriage_foreground = Maybe::new<Uint8>()
+  mut newline = false
+  for span in spans {
+    for character in span.text {
+      newline = character == '\n'
+      if carriage and not newline {
+        renderer.character(' ', carriage_foreground)
+      }
+      carriage = character == '\r'
+      if newline {
+        renderer.line()
+      } else if carriage {
+        carriage_foreground = span.foreground
+      } else if character < ' ' or character >= '\x7f' and character <= '\u009f' {
+        renderer.character(' ', span.foreground)
       } else {
-        output = "{output}{character}"
+        renderer.character(character, span.foreground)
       }
     }
   }
   if carriage {
-    output = "{output} "
+    renderer.character(' ', carriage_foreground)
   }
-  if output != "" and not newline {
-    output = "{output}\n"
+  if renderer.output.size() != 0 and not newline {
+    renderer.line()
   }
-  output
+  Str::from(renderer.output)
 }

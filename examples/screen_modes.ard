@@ -44,13 +44,13 @@ fn main() {
   )
   let help = ui::text(
     app.context,
-    content: "Ctrl+O output | Ctrl+S suspend | Esc quit",
+    content: "Ctrl+O plain  Ctrl+P color  Ctrl+S suspend  Esc",
     styles: ui::style(height: ui::cells(1), flex_shrink: 0.0),
   )
   app.root.add(status)
   app.root.add(input)
   app.root.add(help)
-  if app.context.append_output("before start") {
+  if app.context.append_output("before start") or app.context.append_styled_output([]) {
     panic("output must be rejected before start")
   }
   let _ = app.on_key(fn(received: &mut cooper::KeyEvent) {
@@ -63,6 +63,19 @@ fn main() {
         output.count =+ 1
         if app.context.append_output("output {output.count}") {
           status.set_content("OUTPUT {output.count}")
+        } else {
+          status.set_content("OUTPUT UNAVAILABLE")
+        }
+        received.stop_propagation()
+      } else if received.matches("p", ctrl: true) {
+        if app.context.append_styled_output(
+          [
+            screen::OutputSpan{text: "BASIC ", foreground: Uint8::from(1)},
+            screen::OutputSpan{text: "BRIGHT\r", foreground: Uint8::from(12)},
+            screen::OutputSpan{text: "\nEXT \x1b[2J", foreground: Uint8::from(196)},
+          ],
+        ) {
+          let _ = app.context.append_output("PLAIN AFTER")
         } else {
           status.set_content("OUTPUT UNAVAILABLE")
         }

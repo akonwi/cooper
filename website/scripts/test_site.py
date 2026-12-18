@@ -202,7 +202,8 @@ class SiteTests(unittest.TestCase):
                 highlights = [a for t, a in page.elements if t == "pre" and "shiki" in a.get("class", "").split()]
                 self.assertEqual(len(highlights), len(page.ard_blocks))
                 for block in highlights:
-                    self.assertIn("--shiki-dark", block.get("style", ""))
+                    self.assertIn("mica", block.get("class", "").split())
+                    self.assertIn("background-color:var(--color-surface-raised)", block.get("style", ""))
         quickstart = self.pages[DIST / "docs/getting-started/index.html"]
         self.assertIn(("code", {"class": "language-sh"}), quickstart.elements)
         self.assertTrue(any(t == "img" and a.get("src") == "../../first-app.png"

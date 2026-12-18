@@ -52,13 +52,23 @@ func TestRender(t *testing.T) {
 
 func TestHighlightedFencesEscapeCode(t *testing.T) {
 	t.Chdir("../..") // Dope invokes the renderer from the website directory.
-	const source = "~~~ard\nlet markup = \"<aside>&</aside>\"\n~~~\n\n~~~sh\necho '<aside>&</aside>'\n~~~"
+	const source = "~~~ard\n// comment\nlet count = 42\nlet markup = \"<aside>&</aside>\"\n~~~\n\n~~~sh\necho '<aside>&</aside>'\n~~~"
 	out, err := Render(source, "docs/README.md", "../", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "<aside>") || strings.Count(out, "shiki-themes") != 1 || !strings.Contains(out, `class="language-sh"`) {
+	if strings.Contains(out, "<aside>") || strings.Count(out, `class="shiki mica"`) != 1 || !strings.Contains(out, `class="language-sh"`) {
 		t.Fatalf("expected escaped code and Ard-only highlighting:\n%s", out)
+	}
+	for _, want := range []string{
+		`color:var(--color-text-muted)">// comment`,
+		`color:var(--color-accent)">let`,
+		`color:var(--color-warn-text)">42`,
+		`color:var(--color-success-text)">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected Mica token %q in:\n%s", want, out)
+		}
 	}
 	text := html.UnescapeString(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(out, ""))
 	for _, want := range []string{`let markup = "<aside>&</aside>"`, `echo '<aside>&</aside>'`} {

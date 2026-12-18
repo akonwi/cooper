@@ -7,8 +7,9 @@ navigation order. Links between those Markdown pages become relative site URLs;
 source, examples, ADRs, and benchmarks stay on GitHub.
 
 Mica 0.14.0 supplies styling and the responsive header from jsDelivr. Shiki
-renders Ard listings with light and dark palettes before export; the browser
-runs only Mica's header module. There is no production server.
+highlights Ard listings before export using Mica's color tokens, which adapt
+to light and dark mode. The browser runs only Mica's header module. There is
+no production server.
 
 ## Preview and check
 
@@ -55,6 +56,6 @@ GitHub Pages uses **GitHub Actions** as its build source.
   `ffmpeg -i screenshots/dashboard.gif -vf 'select=eq(n\,45)' -frames:v 1 -update 1 website/public/dashboard.png`.
 - `public/first-app.png` captures [examples/first_app.ard](../examples/first_app.ard)
   after entering `Ada` and pressing Enter. Update it when the form changes.
-- [highlight/ard.mjs](highlight/ard.mjs) and [highlight/theme.mjs](highlight/theme.mjs)
-  come from dope's site; see the [Ard license](highlight/ard-LICENSE) and
-  [dope license](highlight/dope-LICENSE).
+- [highlight/ard.mjs](highlight/ard.mjs) is the vendored Ard grammar; see the
+  [Ard license](highlight/ard-LICENSE). [highlight/theme.mjs](highlight/theme.mjs)
+  maps Ard token scopes to Mica's colors.

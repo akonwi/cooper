@@ -732,11 +732,10 @@ impl State {
       },
       view::Kind::divider => ui::divider(self.runtime),
       view::Kind::image => {
-        ui::image(
-          self.runtime,
-          description.image.expect("image source"),
-          styles: description.styles,
-        )
+        match description.animation {
+          animation => ui::animated_image(self.runtime, animation, styles: description.styles),
+          _ => ui::image(self.runtime, description.image.expect("image source"), styles: description.styles),
+        }
       },
       view::Kind::scroll => ui::scroll_box(self.runtime),
       _ => ui::box(self.runtime),
@@ -950,7 +949,10 @@ impl State {
         let control = image(mounted.control)
         control.set_style(description.styles)
         if previous.value != description.value {
-          control.set_source(description.image.expect("image source"))
+          match description.animation {
+            animation => control.set_animation(animation),
+            _ => control.set_source(description.image.expect("image source")),
+          }
         }
       },
       view::Kind::scroll => {

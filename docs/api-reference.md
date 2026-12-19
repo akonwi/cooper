@@ -93,6 +93,7 @@ arguments; optional styling and input options are covered below.
 | `ui::scroll_box(ctx, styles: ...)` | Returns a ScrollBox. Give it a bounded viewport; `scroll_by(delta)` moves vertically by terminal rows and returns whether the position changed. `scroll_by_x(delta)` scrolls horizontally. |
 | `ui::divider(ctx, styles: ...)` | Returns a divider that takes one layout row by default. |
 | `ui::image(ctx, source, styles: ...)` | Takes `ui::ImageData`; use `ui::decode_image(bytes)` to turn encoded image bytes into `ImageData!Str`. Use `set_source` to replace it. |
+| `ui::animated_image(ctx, animation, styles: ...)` | Returns an Image that plays `ui::image_animation(frames, loops: ...)`, a list of same-size `ui::ImageFrame{image, delay}` values with delays in milliseconds; `loops` defaults to 0, forever. Playback runs on the Runtime clock, pauses while the terminal loses focus, and stops on the last frame after its loops. Frames upload to the terminal once and then switch by placement while they fit 64 MiB of RGBA (`ui::image_animation_fits`); larger animations and the cell fallback show a new frame at most every 100 ms. `set_animation` restarts it with new frames; `set_source` replaces it with a still image. |
 
 ### Input and focus
 
@@ -143,8 +144,9 @@ from a factory that takes `&mut Props` and returns a mutable component. The
 component supplies `fn mut render() cui::View`. Store the supplied props
 reference to receive new values; keep editable state in your own fields.
 
-Use `cui::input`, `cui::text_area`, `cui::text`, `cui::box`, and
-`cui::scroll_box` to describe controls. Their event handlers receive a
+Use `cui::input`, `cui::text_area`, `cui::text`, `cui::box`,
+`cui::scroll_box`, `cui::image`, and `cui::animated_image` to describe
+controls. Images replace their pixels only when their source identity changes. Their event handlers receive a
 `cui::Context` as the final argument. For a large collection, pass items,
 `item_key`, and `render_item` to [`cui::virtual_list`](./declarative.md#virtual-lists).
 

@@ -1,0 +1,69 @@
+use cooper
+use cooper/ui
+use go:os
+use go:strconv
+
+// Four 32x16 frames, each a bar in a different column, shown 80ms apiece. Pass
+// a frame count to play that many loops and stop.
+private fn frames() [ui::ImageFrame] {
+  let result = &mut List::new<ui::ImageFrame>()
+  mut frame = 0
+  while frame < 4 {
+    let pixels = &mut List::new<ui::Color>()
+    mut y = 0
+    while y < 16 {
+      mut x = 0
+      while x < 32 {
+        let lit = x / 8 == frame
+        pixels.push(
+          match lit {
+            true => ui::rgb(240, 192, 121),
+            false => ui::rgb(20, 29, 46),
+          },
+        )
+        x =+ 1
+      }
+      y =+ 1
+    }
+    result.push(ui::ImageFrame{image: ui::image_data(32, 16, pixels.*), delay: 80})
+    frame =+ 1
+  }
+  result.*
+}
+
+fn main() {
+  let loops = match os::Args.at(1) {
+    value => strconv::Atoi(value).expect("loop count"),
+    _ => 0,
+  }
+  let app = cooper::app().expect("create animated image fixture")
+  defer app.destroy()
+  let root = ui::box(
+    app.context,
+    styles: ui::style(width: ui::percent(100.0), height: ui::percent(100.0)),
+  )
+  root.add(
+    ui::text(
+      app.context,
+      content: " ANIMATED READY",
+      styles: ui::style(height: ui::cells(1), flex_shrink: 0.0),
+    ),
+  )
+  let image = ui::animated_image(
+    app.context,
+    ui::image_animation(frames(), loops: loops),
+    styles: ui::style(width: ui::cells(32), height: ui::cells(8), flex_shrink: 0.0),
+  )
+  root.add(image)
+  app.root.add(root)
+  let _ = app.on_key(fn(received: &mut cooper::KeyEvent) {
+    if received.event_type == cooper::KeyEventType::press {
+      if received.matches("q") {
+        app.destroy()
+      } else if received.matches("s") {
+        image.set_source(frames().at(3).expect("still").image)
+      }
+    }
+  })
+  app.run().expect("run animated image fixture")
+}

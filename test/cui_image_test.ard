@@ -95,3 +95,70 @@ test fn declarative_images_paint_and_replace_their_source_by_identity() Void!Str
   application.flush()
   testing::assert(same(painted(), 0, 255, 0), "a new identity replaces them")
 }
+
+struct AnimatedModel {
+  animated: Bool,
+  source_id: Str,
+}
+
+struct AnimatedProps {
+  model: &mut AnimatedModel,
+}
+
+struct AnimatedHost {
+  props: &mut AnimatedProps,
+}
+
+private fn animated_host(props: &mut AnimatedProps) &mut AnimatedHost {
+  &mut AnimatedHost{props}
+}
+
+impl cui::Component for AnimatedHost {
+  fn mut render() cui::View {
+    let styles = ui::style(width: ui::cells(2), height: ui::cells(1))
+    if self.props.model.animated {
+      cui::animated_image(
+        ui::image_animation(
+          [
+            ui::ImageFrame{image: solid(2, 2, 255, 0, 0, 255), delay: 100},
+            ui::ImageFrame{image: solid(2, 2, 0, 255, 0, 255), delay: 100},
+          ],
+        ),
+        self.props.model.source_id,
+        styles: styles,
+      )
+    } else {
+      cui::image(solid(2, 2, 0, 0, 255, 255), self.props.model.source_id, styles: styles)
+    }
+  }
+}
+
+test fn declarative_animated_images_play_and_switch_with_their_identity() Void!Str {
+  let application = headless::new(2, 1)
+  defer application.destroy()
+  let model = &mut AnimatedModel{animated: true, source_id: "clip"}
+  let mounted = renderer::mount(
+    application.context,
+    application.root,
+    cui::child(animated_host, AnimatedProps{model}),
+  )
+  defer mounted.destroy()
+  application.flush()
+  let painted = fn() ui::Color? {
+    application.frame().cell(0, 0).expect("image cell").style.foreground
+  }
+  try testing::assert(same(painted(), 255, 0, 0), "the first frame paints")
+  application.advance_time(0)
+  application.advance_time(100)
+  application.flush()
+  try testing::assert(same(painted(), 0, 255, 0), "the second frame paints after its delay")
+  try testing::assert(application.animations_active(), "the animation keeps playing")
+
+  mounted.update(fn() {
+    model.animated = false
+    model.source_id = "still"
+  })
+  application.flush()
+  try testing::assert(same(painted(), 0, 0, 255), "a still image replaces the animation")
+  testing::assert(not application.animations_active(), "the still image stops the clock")
+}

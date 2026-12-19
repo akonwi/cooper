@@ -236,6 +236,8 @@ struct Description {
   scroll_ref: (&mut ScrollBoxRef)?,
   // An image view's pixels; `value` identifies them.
   image: ui::ImageData?,
+  // An animated image view's frames; `value` identifies them.
+  animation: ui::ImageAnimation?,
   component: Specification?,
 }
 
@@ -297,6 +299,7 @@ private fn base(kind: Kind, key: Str?, styles: ui::Style?) Description {
     box_ref: Maybe::new<&mut BoxRef>(),
     scroll_ref: Maybe::new<&mut ScrollBoxRef>(),
     image: Maybe::new<ui::ImageData>(),
+    animation: Maybe::new<ui::ImageAnimation>(),
     component: Maybe::new<Specification>(),
   }
 }
@@ -361,6 +364,17 @@ fn box(
 fn image(source: ui::ImageData, source_id: Str, key: Str?, styles: ui::Style?) View {
   let result = &mut base(Kind::image, key, styles)
   result.image = Maybe::new(source)
+  result.value = source_id
+  View{internal: result.*}
+}
+
+// animated_image plays an animation's frames in the rectangle its styles
+// allocate, pausing while the terminal loses focus. The retained image restarts
+// from the first frame only when `source_id` changes.
+fn animated_image(source: ui::ImageAnimation, source_id: Str, key: Str?, styles: ui::Style?) View {
+  let result = &mut base(Kind::image, key, styles)
+  result.image = Maybe::new(source.frames.at(0).expect("first frame").image)
+  result.animation = Maybe::new(source)
   result.value = source_id
   View{internal: result.*}
 }

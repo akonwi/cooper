@@ -86,6 +86,10 @@ struct Cursor {
 struct ImagePlacement {
   id: Int,
   revision: Int,
+  // Which frame of an animated image this is; 0 for a still image.
+  frame: Int,
+  // Whether the image's other frames stay uploaded while this one shows.
+  retain: Bool,
   order: Int,
   width: Int,
   height: Int,

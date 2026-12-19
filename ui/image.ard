@@ -1,7 +1,9 @@
 use go:bytes
+use cooper/animation as motion
 use cooper/core/event_delivery
 use cooper/core/node
 use cooper/core/paint
+use cooper/event
 use cooper/runtime
 use cooper/ui/box
 use cooper/ui/color
@@ -234,20 +236,181 @@ private fn fitted(source: ImageData, bounds: geometry::Rect, cell_width: Int, ce
   }
 }
 
+// One frame of an animated image, shown for `delay` milliseconds.
+struct ImageFrame {
+  image: ImageData,
+  delay: Int,
+}
+
+// Frames of one size played in order `loops` times, or forever when `loops`
+// is 0. Applications decode and composite the frames; Cooper plays them.
+struct ImageAnimation {
+  frames: [ImageFrame],
+  loops: Int,
+}
+
+// The most decoded pixel memory, in bytes, an animation's frames may occupy to
+// stay uploaded to the terminal so that switching frames sends only a
+// placement. Terminals bound image storage for every program they host (Kitty
+// and Ghostty at about 320 MB), and evict the oldest images beyond it. A larger
+// animation uploads each frame again when it shows, at a lower frame rate.
+let animation_budget = 64 * 1024 * 1024
+
+// The shortest time, in milliseconds, a frame shows when frames are uploaded
+// again or drawn in cells, either of which can cost megabytes a second.
+let throttled_frame_interval = 100
+
+// The longest one loop of an animation may last: a day, in milliseconds.
+let longest_loop = 24 * 60 * 60 * 1000
+
+// Frames played in order. Frames are not copied, so build each one's image
+// once, with image_data, image_rgba, or decode_image. Frames must share one
+// size and show for a positive delay, and one loop must last at most a day.
+fn animation(frames: [ImageFrame], loops: Int?) ImageAnimation {
+  let value = ImageAnimation{frames, loops: loops.or(0)}
+  validate(value)
+  value
+}
+
+// Panics unless `value` is an animation `animation` would build, since
+// applications may also write ImageAnimation and ImageData literals.
+private fn validate(value: ImageAnimation) {
+  if value.frames.size() == 0 {
+    panic("an image animation requires at least one frame")
+  }
+  if value.loops < 0 {
+    panic("an image animation loop count must be non-negative")
+  }
+  let first = value.frames.at(0).expect("first frame").image
+  mut total = 0
+  for frame in value.frames {
+    let image = frame.image
+    if (not valid_size(image.width, image.height)) or image.rgba.size() != image.width * image.height * 4 or image.pixels.size() != image.width * image.height {
+      panic("image animation frames require 1-4096 pixel dimensions and width * height pixels")
+    }
+    if image.width != first.width or image.height != first.height {
+      panic("image animation frames must share one size")
+    }
+    if frame.delay <= 0 {
+      panic("image animation frame delays must be positive")
+    }
+    if frame.delay > longest_loop - total {
+      panic("an image animation loop must last at most a day")
+    }
+    total =+ frame.delay
+  }
+}
+
+// Whether an animation's frames fit animation_budget and so stay uploaded.
+fn animation_fits(value: ImageAnimation) Bool {
+  let first = value.frames.at(0).expect("first frame").image
+  first.width * first.height * 4 <= animation_budget / value.frames.size()
+}
+
+// The frame showing `elapsed` milliseconds into one loop of the frames.
+private fn frame_at(frames: [ImageFrame], elapsed: Int) Int {
+  mut start = 0
+  mut found = frames.size() - 1
+  mut searching = true
+  for frame, index in frames {
+    if searching and elapsed < start + frame.delay {
+      found = index
+      searching = false
+    }
+    start =+ frame.delay
+  }
+  found
+}
+
+// How an image last painted, which bounds how fast its animation plays.
+enum Playback {
+  unpainted,
+  // Native frames stay uploaded; switching sends only a placement.
+  retained,
+  // Native frames are uploaded again each time they show.
+  resent,
+  // Cell fallback.
+  cells,
+}
+
+struct Painted {
+  playback: Playback,
+}
+
 struct Image {
   node_ref: &mut node::Node,
+  ctx: &mut runtime::Runtime,
   source: ImageData?,
   revision: Int,
+  // An animation's frames, or none for a still image.
+  frames: [ImageFrame],
+  loops: Int,
+  // The frame shown, and when it began showing on the animation's clock.
+  frame: Int,
+  shown_at: Int,
+  timeline: (&mut motion::Timeline)?,
+  finished: Bool,
+  focused: Bool,
+  // How the image last painted; paint cannot write the control itself.
+  painted: &mut Painted,
 }
 
 fn new(ctx: &mut runtime::Runtime, source: ImageData, styles: layout_style::Style?) &mut Image {
+  create(ctx, copy_data(source), [], 0, styles)
+}
+
+// An image playing an animation's frames on the Runtime's clock. It pauses
+// while the terminal loses focus, stops after its loops on the last frame, and
+// plays at most every throttled_frame_interval unless its frames stay uploaded.
+fn animated(ctx: &mut runtime::Runtime, value: ImageAnimation, styles: layout_style::Style?) &mut Image {
+  validate(value)
+  let control = create(
+    ctx,
+    value.frames.at(0).expect("first frame").image,
+    value.frames,
+    value.loops,
+    styles,
+  )
+  control.start()
+  control
+}
+
+private fn create(
+  ctx: &mut runtime::Runtime,
+  source: ImageData,
+  frames: [ImageFrame],
+  loops: Int,
+  styles: layout_style::Style?,
+) &mut Image {
   let retained = ctx.create_node(styles.or(layout_style::new()))
   let control = &mut Image{
     node_ref: retained,
-    source: Maybe::new<ImageData>(copy_data(source)),
+    ctx,
+    source: Maybe::new<ImageData>(source),
     revision: 1,
+    frames,
+    loops,
+    frame: 0,
+    shown_at: 0,
+    timeline: Maybe::new<&mut motion::Timeline>(),
+    finished: false,
+    focused: ctx.terminal_focus().or(event::TerminalFocus::gained) == event::TerminalFocus::gained,
+    painted: &mut Painted{playback: Playback::unpainted},
   }
   retained.bind(control)
+  let remove_focus = ctx.on_terminal_focus(fn(value: event::TerminalFocus) {
+    control.focused = value == event::TerminalFocus::gained
+    match control.timeline {
+      timeline => {
+        if control.focused and not control.finished {
+          let _ = timeline.play()
+        } else if not control.focused {
+          let _ = timeline.pause()
+        }
+      },
+      _ => (),
+    }
+  })
   if retained.style().border != layout_style::Border::none {
     retained.set_border_width(1)
   }
@@ -257,7 +420,10 @@ fn new(ctx: &mut runtime::Runtime, source: ImageData, styles: layout_style::Styl
     node::MeasureSize{width: 0.0, height: 0.0}
   })
   retained.on_cleanup(fn() {
+    remove_focus()
+    control.stop()
     control.source = Maybe::new<ImageData>()
+    control.frames = []
   })
   control
 }
@@ -290,11 +456,18 @@ impl node::Renderable for Image {
           ctx.buffer.cell_pixel_height,
         )
         let visible = geometry::intersect(destination, ctx.clip)
+        let retain = (not self.finished) and self.frames.size() > 1 and animation_fits(ImageAnimation{frames: self.frames, loops: self.loops})
         if ctx.buffer.native_images {
+          self.painted.playback = match retain {
+            true => Playback::retained,
+            false => Playback::resent,
+          }
           ctx.buffer.add_image(
             paint::ImagePlacement{
               id: self.node_ref.id,
               revision: self.revision,
+              frame: self.frame,
+              retain,
               order: 0,
               width: source.width,
               height: source.height,
@@ -304,6 +477,7 @@ impl node::Renderable for Image {
             },
           )
         } else {
+          self.painted.playback = Playback::cells
           mut y = visible.y
           while y < visible.y + visible.height {
             let top = (y - destination.y) * 2 * source.height / (destination.height * 2)
@@ -335,10 +509,100 @@ impl node::Renderable for Image {
 }
 
 impl Image {
+  // Replaces the image with a still one, stopping any animation.
   fn mut set_source(source: ImageData) {
     self.node_ref.require_live()
+    self.stop()
+    self.frames = []
+    self.loops = 0
+    self.frame = 0
     self.source = Maybe::new<ImageData>(copy_data(source))
     self.revision =+ 1
+    self.node_ref.request_redraw()
+  }
+
+  // Replaces the image with an animation and plays it from its first frame.
+  fn mut set_animation(value: ImageAnimation) {
+    self.node_ref.require_live()
+    validate(value)
+    self.stop()
+    self.frames = value.frames
+    self.loops = value.loops
+    self.frame = 0
+    self.source = Maybe::new<ImageData>(value.frames.at(0).expect("first frame").image)
+    self.revision =+ 1
+    self.start()
+    self.node_ref.request_redraw()
+  }
+
+  // The index of the frame shown; 0 for a still image.
+  fn frame_index() Int {
+    self.frame
+  }
+
+  // Whether the animation is advancing: it has frames left to show and the
+  // terminal has focus.
+  fn playing() Bool {
+    match self.timeline {
+      timeline => timeline.is_playing(),
+      _ => false,
+    }
+  }
+
+  private fn mut start() {
+    self.finished = false
+    self.shown_at = 0
+    if self.frames.size() > 1 {
+      mut total = 0
+      for frame in self.frames {
+        total =+ frame.delay
+      }
+      let timeline = self.ctx.timeline(total, loop: true)
+      timeline.add(total, fn(frame: motion::Frame) {
+        self.advance(frame.iteration, total, frame.elapsed)
+      })
+      self.timeline = Maybe::new<&mut motion::Timeline>(timeline)
+      if self.focused {
+        let _ = timeline.play()
+      }
+    }
+  }
+
+  private fn mut stop() {
+    match self.timeline {
+      timeline => timeline.destroy(),
+      _ => (),
+    }
+    self.timeline = Maybe::new<&mut motion::Timeline>()
+  }
+
+  // Shows the frame due `elapsed` milliseconds into loop `iteration` of a
+  // `total`-millisecond animation.
+  private fn mut advance(iteration: Int, total: Int, elapsed: Int) {
+    let played = iteration * total + elapsed
+    let throttled = self.painted.playback == Playback::resent or self.painted.playback == Playback::cells
+    mut next = self.frame
+    if self.loops > 0 and iteration >= self.loops {
+      next = self.frames.size() - 1
+      self.finish()
+    } else if self.painted.playback == Playback::unpainted {
+      next = 0
+    } else if (not throttled) or played - self.shown_at >= throttled_frame_interval {
+      next = frame_at(self.frames, elapsed)
+    }
+    if next != self.frame {
+      self.frame = next
+      self.shown_at = played
+      self.source = Maybe::new<ImageData>(self.frames.at(next).expect("animation frame").image)
+      self.node_ref.request_redraw()
+    }
+  }
+
+  // Holds the frame shown until the animation is replaced, releasing the
+  // clock and, on the next paint, the other frames' terminal uploads.
+  private fn mut finish() {
+    self.finished = true
+    self.stop()
     self.node_ref.request_redraw()
   }
 

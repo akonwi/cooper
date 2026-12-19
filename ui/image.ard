@@ -424,20 +424,47 @@ fn animation_fits(value: ImageAnimation) Bool {
   value.width * value.height * 4 <= animation_budget / frame_count(value)
 }
 
-// The color cell fallback draws for pixel `index`: a still image's composited
-// pixel, or an animation frame's RGBA composited over matte.
-private fn cell_color(source: ImageData, index: Int, matte: color::Color) color::Color {
-  match source.pixels.at(index) {
-    pixel => pixel,
+// The RGB background already painted in a cell, which cell fallback blends
+// translucent pixels over; none for an empty, indexed, or terminal-default one.
+private fn backdrop(cell: paint::Cell?) color::Color? {
+  match cell {
+    painted => {
+      match painted.style.background {
+        shade => {
+          match shade.index.is_none() and not shade.terminal_default {
+            true => Maybe::new(shade),
+            false => Maybe::new<color::Color>(),
+          }
+        },
+        _ => Maybe::new<color::Color>(),
+      }
+    },
+    _ => Maybe::new<color::Color>(),
+  }
+}
+
+// The color cell fallback draws for pixel `index`: its RGBA blended over the
+// cell's painted background, or, without one, a still image's composited
+// pixel or the RGBA blended over matte.
+private fn cell_color(source: ImageData, index: Int, behind: color::Color?, matte: color::Color) color::Color {
+  match behind {
+    shade => blend(source, index, shade),
     _ => {
-      let alpha = source.rgba.at(index * 4 + 3).expect("image alpha")
-      color::rgb(
-        flatten(source.rgba.at(index * 4).expect("image red"), alpha, matte.red),
-        flatten(source.rgba.at(index * 4 + 1).expect("image green"), alpha, matte.green),
-        flatten(source.rgba.at(index * 4 + 2).expect("image blue"), alpha, matte.blue),
-      )
+      match source.pixels.at(index) {
+        pixel => pixel,
+        _ => blend(source, index, matte),
+      }
     },
   }
+}
+
+private fn blend(source: ImageData, index: Int, under: color::Color) color::Color {
+  let alpha = source.rgba.at(index * 4 + 3).expect("image alpha")
+  color::rgb(
+    flatten(source.rgba.at(index * 4).expect("image red"), alpha, under.red),
+    flatten(source.rgba.at(index * 4 + 1).expect("image green"), alpha, under.green),
+    flatten(source.rgba.at(index * 4 + 2).expect("image blue"), alpha, under.blue),
+  )
 }
 
 // The frame showing `elapsed` milliseconds into one loop.
@@ -489,7 +516,8 @@ struct Image {
   animation: ImageAnimation?,
   player: (&mut gif::Player)?,
   delays: [Int],
-  // What cell fallback composites translucent pixels over.
+  // What cell fallback blends translucent pixels over where the cells behind
+  // have no RGB background.
   matte: color::Color,
   // Whether an animation plays; otherwise it shows its first frame.
   play: Bool,
@@ -516,6 +544,10 @@ struct Image {
 // pauses while the terminal loses focus, stops after its loops on the last
 // frame, and plays at most every throttled_frame_interval unless its frames
 // stay uploaded.
+//
+// Where the terminal draws no images, cells blend translucent pixels over the
+// background painted behind them, or `matte` (default black) where that isn't
+// an RGB color.
 //
 // Without a size from `styles`, an image takes its natural size: its pixels
 // in terminal cells, shrunk, keeping its proportions, to fit the space it has
@@ -694,8 +726,14 @@ impl node::Renderable for Image {
             mut x = visible.x
             while x < visible.x + visible.width {
               let column = (x - destination.x) * source.width / destination.width
-              let foreground = cell_color(source, top * source.width + column, self.matte)
-              let background = cell_color(source, bottom * source.width + column, self.matte)
+              let behind = backdrop(ctx.buffer.cell_at(x, y))
+              let foreground = cell_color(source, top * source.width + column, behind, self.matte)
+              let background = cell_color(
+                source,
+                bottom * source.width + column,
+                behind,
+                self.matte,
+              )
               ctx.write_overlay(
                 x - ctx.bounds.x,
                 y - ctx.bounds.y,

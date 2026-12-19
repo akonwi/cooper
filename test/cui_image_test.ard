@@ -164,3 +164,39 @@ test fn declarative_animated_images_play_and_switch_with_their_identity() Void!S
   try testing::assert(same(painted(), 0, 0, 255), "a still image replaces the animation")
   testing::assert(not application.animations_active(), "the still image stops the clock")
 }
+
+test fn cell_fallback_blends_translucent_pixels_over_the_background_behind() Void!Str {
+  let application = headless::new(2, 1)
+  defer application.destroy()
+  let panel = ui::box(
+    application.context,
+    styles: ui::style(width: ui::cells(2), height: ui::cells(1), background: ui::rgb(0, 200, 0)),
+  )
+  // Half-transparent red, whose own matte is blue.
+  panel.add(
+    ui::image(
+      application.context,
+      solid(2, 2, 255, 0, 0, 128),
+      styles: ui::style(width: ui::cells(2), height: ui::cells(1)),
+    ),
+  )
+  let bare = ui::image(
+    application.context,
+    solid(2, 2, 255, 0, 0, 128),
+    styles: ui::style(width: ui::cells(2), height: ui::cells(1)),
+  )
+  application.root.add(panel)
+  application.render()
+  let painted = application.frame().cell(0, 0).expect("image cell").style
+  try testing::assert(
+    same(painted.foreground, 128, 100, 0) and same(painted.background, 128, 100, 0),
+    "blended over the green panel, not the blue matte",
+  )
+  panel.destroy(recursive: true)
+  application.root.add(bare)
+  application.render()
+  testing::assert(
+    same(application.frame().cell(0, 0).expect("bare cell").style.foreground, 128, 0, 100),
+    "with nothing painted behind, the matte",
+  )
+}

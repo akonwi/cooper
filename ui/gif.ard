@@ -1,0 +1,260 @@
+use go:bytes
+use go:image
+use go:image/draw
+use go:image/gif
+use go:io
+
+// Animated GIFs played frame by frame. An index reads a GIF's block headers
+// without decompressing anything; a player decodes and composites one frame
+// at a time, holding only the picture so far, so a GIF of any length takes
+// memory for one picture.
+
+// Where one frame's blocks lie in a GIF, from its graphic control extension,
+// when it has one, to the end of its image data, and how it shows.
+struct Frame {
+  start: Int,
+  end: Int,
+  // Milliseconds. A delay of 10 ms or less shows for 100 ms, as browsers
+  // time GIFs.
+  delay: Int,
+  // Its disposal method: 2 clears its rectangle before the next frame, and 3
+  // restores what its rectangle held before it.
+  disposal: Int,
+}
+
+// A GIF's frames and how many times it plays; 0 plays forever.
+struct Index {
+  encoded: [Byte],
+  width: Int,
+  height: Int,
+  // The length of the header, logical screen descriptor, and global color
+  // table, which every frame is decoded with.
+  head: Int,
+  frames: [Frame],
+  plays: Int,
+}
+
+// The most frames an index holds, so a small file cannot claim an unbounded
+// number of them.
+let max_frames = 10000
+
+// Whether encoded begins as a GIF does.
+fn is_gif(encoded: [Byte]) Bool {
+  bytes::HasPrefix(encoded, "GIF87a".bytes()) or bytes::HasPrefix(encoded, "GIF89a".bytes())
+}
+
+// Reads a GIF's block headers. A GIF cut short ends with its last whole
+// frame, as browsers show one.
+fn index(encoded: [Byte]) Index!Str {
+  if not is_gif(encoded) {
+    Result::err("expected a GIF image")
+  } else if encoded.size() < 13 {
+    Result::err("invalid GIF image")
+  } else {
+    let width = byte_at(encoded, 6) + byte_at(encoded, 7) * 256
+    let height = byte_at(encoded, 8) + byte_at(encoded, 9) * 256
+    let head = 13 + color_table(byte_at(encoded, 10))
+    let frames = &mut List::new<Frame>()
+    mut plays = 1
+    mut position = head
+    mut control = -1
+    mut delay = 0
+    mut disposal = 0
+    mut done = position > encoded.size()
+    while not done {
+      let block = byte_at(encoded, position)
+      let label = byte_at(encoded, position + 1)
+      if position >= encoded.size() or block == 59 {
+        done = true
+      } else if block == 33 and label == 249 {
+        // A graphic control extension: packed fields, delay, transparency.
+        control = position
+        let packed = byte_at(encoded, position + 3)
+        disposal = packed / 4 % 8
+        delay = byte_at(encoded, position + 4) + byte_at(encoded, position + 5) * 256
+        position = sub_blocks(encoded, position + 2)
+      } else if block == 33 and label == 255 {
+        // NETSCAPE2.0 or ANIMEXTS1.0 counts the repeats after the first play.
+        if byte_at(encoded, position + 2) == 11 and byte_at(encoded, position + 14) == 3 and byte_at(encoded, position + 15) == 1 {
+          let repeats = byte_at(encoded, position + 16) + byte_at(encoded, position + 17) * 256
+          plays = match repeats == 0 {
+            true => 0,
+            false => repeats + 1,
+          }
+        }
+        position = sub_blocks(encoded, position + 2)
+      } else if block == 33 {
+        position = sub_blocks(encoded, position + 2)
+      } else if block == 44 {
+        let data = position + 10 + color_table(byte_at(encoded, position + 9))
+        let end = sub_blocks(encoded, data + 1)
+        if end < 0 or frames.size() >= max_frames {
+          done = true
+        } else {
+          frames.push(
+            Frame{
+              start: match control >= 0 {
+                true => control,
+                false => position,
+              },
+              end,
+              delay: match delay <= 1 {
+                true => 100,
+                false => delay * 10,
+              },
+              disposal,
+            },
+          )
+          control = -1
+          delay = 0
+          disposal = 0
+        }
+        position = end
+      } else {
+        done = true
+      }
+      if position < 0 {
+        done = true
+      }
+    }
+    if width <= 0 or height <= 0 or width > 4096 or height > 4096 {
+      Result::err("image dimensions must be between 1 and 4096 pixels")
+    } else if frames.size() == 0 {
+      Result::err("invalid GIF image")
+    } else {
+      Result::ok(
+        Index{
+          encoded,
+          width,
+          height,
+          head,
+          frames: frames.*,
+          plays,
+        },
+      )
+    }
+  }
+}
+
+// The bytes of the color table a packed field says follows it.
+private fn color_table(packed: Int) Int {
+  match packed / 128 == 1 {
+    true => {
+      mut size = 3
+      mut bits = packed % 8 + 1
+      while bits > 0 {
+        size = size * 2
+        bits =- 1
+      }
+      size
+    },
+    false => 0,
+  }
+}
+
+// The position after the data sub-blocks starting at start, or -1 when they
+// run past the end.
+private fn sub_blocks(encoded: [Byte], start: Int) Int {
+  mut position = start
+  mut ended = false
+  while (not ended) and position >= 0 {
+    match encoded.at(position) {
+      length => {
+        if length == Byte::from(0) {
+          ended = true
+        }
+        position = position + Int::from(length) + 1
+      },
+      _ => { position = -1 },
+    }
+  }
+  position
+}
+
+private fn byte_at(encoded: [Byte], position: Int) Int {
+  match encoded.at(position) {
+    value => Int::from(value),
+    _ => 0,
+  }
+}
+
+// Plays an index's frames in order, compositing each over the picture its
+// predecessors left.
+struct Player {
+  index: Index,
+  canvas: &mut image::NRGBA,
+  // The frame composited next.
+  next: Int,
+  // The last composited frame's rectangle and disposal, applied before the
+  // next frame draws, and what its rectangle held before it.
+  last: image::Rectangle,
+  last_disposal: Int,
+  before: &mut image::NRGBA,
+}
+
+fn player(index: Index) &mut Player {
+  &mut Player{
+    index,
+    canvas: image::NewNRGBA(image::Rect(0, 0, index.width, index.height)),
+    next: 0,
+    last: image::Rectangle{},
+    last_disposal: 0,
+    before: image::NewNRGBA(image::Rectangle{}),
+  }
+}
+
+impl Player {
+  // The straight-alpha RGBA of frame `target`, composited. Frames after the
+  // last one composited are composited in turn; an earlier one starts over.
+  fn mut frame(target: Int) [Byte] {
+    if target < self.next - 1 {
+      self.canvas = image::NewNRGBA(image::Rect(0, 0, self.index.width, self.index.height))
+      self.next = 0
+      self.last = image::Rectangle{}
+      self.last_disposal = 0
+    }
+    while self.next <= target and self.next < self.index.frames.size() {
+      self.composite(self.index.frames.at(self.next).expect("GIF frame"))
+      self.next =+ 1
+    }
+    bytes::Clone(self.canvas.Pix)
+  }
+
+  private fn mut composite(frame: Frame) {
+    // Browsers dispose to transparency, not the GIF's background color.
+    if self.last_disposal == 2 {
+      draw::Draw(self.canvas, self.last, image::Transparent, image::Point{}, draw::Src)
+    } else if self.last_disposal == 3 {
+      draw::Draw(self.canvas, self.last, self.before, self.last.Min, draw::Src)
+    }
+    match decode(self.index, frame) {
+      ok(decoded) => {
+        let bounds = decoded.Bounds().Intersect(self.canvas.Bounds())
+        if frame.disposal == 3 {
+          self.before = image::NewNRGBA(bounds)
+          draw::Draw(self.before, bounds, self.canvas, bounds.Min, draw::Src)
+        }
+        draw::Draw(self.canvas, bounds, decoded, bounds.Min, draw::Over)
+        self.last = bounds
+        self.last_disposal = frame.disposal
+      },
+      // A frame that cannot be decoded leaves the picture as it was.
+      err(_) => {
+        self.last = image::Rectangle{}
+        self.last_disposal = 0
+      },
+    }
+  }
+}
+
+// Decodes one frame alone: the GIF's head, the frame's blocks, and a trailer.
+private fn decode(index: Index, frame: Frame) image::Image!Error {
+  let whole = bytes::NewReader(index.encoded)
+  gif::Decode(
+    io::MultiReader(
+      io::NewSectionReader(whole, Int64::from(0), Int64::from(index.head)),
+      io::NewSectionReader(whole, Int64::from(frame.start), Int64::from(frame.end - frame.start)),
+      bytes::NewReader([Byte::from(59)]),
+    ),
+  )
+}

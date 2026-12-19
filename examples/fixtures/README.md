@@ -25,6 +25,9 @@ public example gallery:
   0003.
 - `text_area.ard` covers multiline terminal input, hard-line navigation,
   selection replacement, bracketed paste aggregation, and reserved submit keys.
+- `animated_image.ard` covers animated image playback against a Kitty peer:
+  one upload per frame, placement-only loops, a finished animation holding its
+  last frame, and still-image replacement deleting the frames.
 - `focus_without_mouse.ard` verifies terminal focus reporting independently of
   mouse mode.
 

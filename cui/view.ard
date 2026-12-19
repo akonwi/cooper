@@ -234,8 +234,13 @@ struct Description {
   select_ref: (&mut SelectRef)?,
   box_ref: (&mut BoxRef)?,
   scroll_ref: (&mut ScrollBoxRef)?,
-  // An image view's pixels; `value` identifies them.
-  image: ui::ImageData?,
+  // An image view's source, which `value` identifies, and its options.
+  image: ui::ImageSource?,
+  image_play: Bool,
+  image_matte: ui::Color?,
+  image_width: Int?,
+  image_height: Int?,
+  on_image_error: fn(Str, context::Context)?,
   component: Specification?,
 }
 
@@ -296,7 +301,12 @@ private fn base(kind: Kind, key: Str?, styles: ui::Style?) Description {
     select_ref: Maybe::new<&mut SelectRef>(),
     box_ref: Maybe::new<&mut BoxRef>(),
     scroll_ref: Maybe::new<&mut ScrollBoxRef>(),
-    image: Maybe::new<ui::ImageData>(),
+    image: Maybe::new<ui::ImageSource>(),
+    image_play: true,
+    image_matte: Maybe::new<ui::Color>(),
+    image_width: Maybe::new<Int>(),
+    image_height: Maybe::new<Int>(),
+    on_image_error: Maybe::new<fn(Str, context::Context)>(),
     component: Maybe::new<Specification>(),
   }
 }
@@ -355,13 +365,39 @@ fn box(
   View{internal: result.*}
 }
 
-// image paints decoded pixels in the rectangle its styles allocate; images
-// have no intrinsic size. Copying pixels is costly, so the retained image
-// replaces its source only when `source_id` changes.
-fn image(source: ui::ImageData, source_id: Str, key: Str?, styles: ui::Style?) View {
+// image shows a file's path or encoded bytes, read and decoded in the
+// background, decoded pixels, or an animation; a GIF plays unless `play` is
+// false. Without a size from `styles` it takes its natural size, at most
+// `width` by `height` cells. The retained image replaces its source only when
+// `source_id` changes, which defaults to a path; bytes, pixels, and animations
+// need one. `on_error` reports a file that can't be read or decoded.
+fn image(
+  source: ui::ImageSource,
+  source_id: Str?,
+  key: Str?,
+  styles: ui::Style?,
+  play: Bool?,
+  matte: ui::Color?,
+  width: Int?,
+  height: Int?,
+  on_error: fn(Str, context::Context)?,
+) View {
   let result = &mut base(Kind::image, key, styles)
   result.image = Maybe::new(source)
-  result.value = source_id
+  result.value = match source_id {
+    id => id,
+    _ => {
+      match source {
+        Str(path) => path,
+        _ => panic("cui::image needs a source_id for bytes, pixels, or an animation"),
+      }
+    },
+  }
+  result.image_play = play.or(true)
+  result.image_matte = matte
+  result.image_width = width
+  result.image_height = height
+  result.on_image_error = on_error
   View{internal: result.*}
 }
 

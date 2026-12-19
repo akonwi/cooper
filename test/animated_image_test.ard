@@ -1,0 +1,288 @@
+use ard/testing
+
+use cooper/core/paint
+use cooper/event
+use cooper/testing as headless
+use cooper/ui
+
+private fn solid(red: Int) ui::ImageData {
+  ui::image_data(
+    2,
+    2,
+    [ui::rgb(red, 0, 0), ui::rgb(red, 0, 0), ui::rgb(red, 0, 0), ui::rgb(red, 0, 0)],
+  )
+}
+
+// Three frames shown for 50, 100, and 50 milliseconds.
+private fn frames() [ui::ImageFrame] {
+  [
+    ui::ImageFrame{rgba: solid(10).rgba, delay: 50},
+    ui::ImageFrame{rgba: solid(20).rgba, delay: 100},
+    ui::ImageFrame{rgba: solid(30).rgba, delay: 50},
+  ]
+}
+
+private fn mount(app: headless::TestApp, value: ui::ImageAnimation) &mut ui::Image {
+  let image = ui::image(
+    app.context,
+    value,
+    styles: ui::style(width: ui::cells(4), height: ui::cells(2)),
+  )
+  app.root.add(image)
+  app.render()
+  image
+}
+
+// Paints the tree as a terminal with Kitty graphics would.
+private fn native(app: headless::TestApp) paint::ImagePlacement {
+  let buffer = paint::new_buffer(4, 2)
+  buffer.enable_images(10, 20)
+  app.root.node_ref.paint(buffer)
+  buffer.images.at(0).expect("native image")
+}
+
+private fn assert_panics(action: fn(), expected: Str) Void!Str {
+  match unsafe {
+    action()
+  } {
+    ok(_) => testing::fail("expected panic containing {expected}"),
+    err(message) => {
+      testing::assert(
+        message.contains(expected),
+        "expected panic containing {expected}, got {message}",
+      )
+    },
+  }
+}
+
+test fn animated_image_shows_frames_for_their_delays_and_loops() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = mount(app, ui::image_animation(2, 2, frames()))
+  let first = native(app)
+  try testing::assert(first.frame == 0 and first.retain, "Expected the first retained frame")
+  try testing::assert(first.rgba.at(0).expect("red") == 10, "Expected first frame pixels")
+  try testing::assert(image.playing(), "Expected playback to start")
+
+  app.advance_time(0)
+  app.advance_time(49)
+  try testing::assert(image.frame_index() == 0, "Expected the first frame for its delay")
+  app.advance_time(1)
+  try testing::assert(image.frame_index() == 1, "Expected the second frame after 50ms")
+  let second = native(app)
+  try testing::assert(
+    second.frame == 1 and second.revision == first.revision and second.rgba.at(0).expect("red") == 20,
+    "Expected another frame of the same upload generation",
+  )
+  app.advance_time(100)
+  try testing::assert(image.frame_index() == 2, "Expected the third frame after 150ms")
+  app.advance_time(50)
+  testing::assert(
+    image.frame_index() == 0 and image.playing(),
+    "Expected an endless animation to loop",
+  )
+}
+
+test fn animated_image_stops_on_its_last_frame_after_its_loops() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = mount(app, ui::image_animation(2, 2, frames(), loops: 2))
+  let _ = native(app)
+  app.advance_time(0)
+  app.advance_time(200)
+  try testing::assert(image.frame_index() == 0, "Expected a second loop")
+  app.advance_time(199)
+  try testing::assert(
+    image.frame_index() == 2 and image.playing(),
+    "Expected the last frame of the last loop",
+  )
+  app.advance_time(1)
+  try testing::assert(
+    image.frame_index() == 2 and not image.playing(),
+    "Expected playback to stop on the last frame",
+  )
+  app.advance_time(500)
+  try testing::assert(image.frame_index() == 2, "Expected a finished animation to hold")
+  try testing::assert(not app.animations_active(), "Expected a finished animation to release the clock")
+  let held = native(app)
+  testing::assert(
+    held.frame == 2 and not held.retain,
+    "Expected a finished animation to release its other frames' uploads",
+  )
+}
+
+test fn animated_image_pauses_while_the_terminal_loses_focus() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = mount(app, ui::image_animation(2, 2, frames()))
+  let _ = native(app)
+  app.advance_time(0)
+  app.advance_time(60)
+  try testing::assert(image.frame_index() == 1, "Expected the second frame")
+  app.set_terminal_focus(event::TerminalFocus::lost)
+  try testing::assert(not image.playing(), "Expected a blurred terminal to pause playback")
+  app.advance_time(1000)
+  try testing::assert(image.frame_index() == 1, "Expected no frames while blurred")
+  app.set_terminal_focus(event::TerminalFocus::gained)
+  try testing::assert(image.playing(), "Expected playback to resume with focus")
+  // Focus changes render cells here; paint natively again to play unthrottled.
+  let _ = native(app)
+  app.advance_time(0)
+  app.advance_time(89)
+  try testing::assert(image.frame_index() == 1, "Expected the paused frame's remaining delay")
+  app.advance_time(1)
+  testing::assert(image.frame_index() == 2, "Expected playback to continue where it paused")
+}
+
+test fn animated_image_throttles_cell_fallback_frames() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let quick = [
+    ui::ImageFrame{rgba: solid(10).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(20).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(30).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(40).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(50).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(60).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(70).rgba, delay: 20},
+  ]
+  let image = mount(app, ui::image_animation(2, 2, quick))
+  app.advance_time(0)
+  app.advance_time(20)
+  app.render()
+  try testing::assert(image.frame_index() == 0, "Expected cell frames to show for at least 100ms")
+  app.advance_time(80)
+  app.render()
+  testing::assert(image.frame_index() == 5, "Expected the frame due at 100ms")
+}
+
+test fn oversized_animation_uploads_each_frame_again() Void!Str {
+  // Seventeen 4 MiB frames exceed the 64 MiB budget; sixteen fit.
+  let bytes = &mut List::new<Byte>()
+  while bytes.size() < 1024 * 1024 * 4 {
+    bytes.push(Byte::from(255))
+  }
+  let large = bytes.*
+  let fitting = &mut List::new<ui::ImageFrame>()
+  while fitting.size() < 16 {
+    fitting.push(ui::ImageFrame{rgba: large, delay: 50})
+  }
+  try testing::assert(
+    ui::image_animation_fits(ui::image_animation(1024, 1024, fitting.*)),
+    "Expected 64 MiB to fit",
+  )
+  fitting.push(ui::ImageFrame{rgba: large, delay: 50})
+  let value = ui::image_animation(1024, 1024, fitting.*)
+  try testing::assert(not ui::image_animation_fits(value), "Expected 68 MiB to exceed the budget")
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let _ = mount(app, value)
+  testing::assert(not native(app).retain, "Expected frames beyond the budget not to stay uploaded")
+}
+
+test fn replacing_or_destroying_an_animated_image_stops_playback() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = mount(app, ui::image_animation(2, 2, frames()))
+  let before = native(app)
+  image.set_source(solid(90))
+  try testing::assert(
+    (not image.playing()) and image.frame_index() == 0,
+    "Expected a still source to stop playback",
+  )
+  let still = native(app)
+  try testing::assert(
+    still.revision != before.revision and (not still.retain) and still.rgba.at(0).expect("red") == 90,
+    "Expected a new still upload",
+  )
+  image.set_source(ui::image_animation(2, 2, frames()))
+  try testing::assert(image.playing(), "Expected a new animation to play")
+  try testing::assert(app.animations_active(), "Expected the Runtime clock to run")
+  image.node_ref.destroy()
+  testing::assert(not app.animations_active(), "Expected destruction to release the clock")
+}
+
+test fn image_animation_validates_frames() Void!Str {
+  let pixel = solid(1).rgba
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(2, 2, [])
+    },
+    "at least one frame",
+  )
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(2, 2, [ui::ImageFrame{rgba: pixel, delay: 0}])
+    },
+    "positive",
+  )
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(2, 2, frames(), loops: -1)
+    },
+    "non-negative",
+  )
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(1, 1, [ui::ImageFrame{rgba: pixel, delay: 10}])
+    },
+    "width * height * 4",
+  )
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(0, 0, [ui::ImageFrame{rgba: [], delay: 10}])
+    },
+    "1-4096",
+  )
+  try assert_panics(
+    fn() {
+      let long = 9223372036854775807
+      let _ = ui::image_animation(
+        2,
+        2,
+        [ui::ImageFrame{rgba: pixel, delay: long}, ui::ImageFrame{rgba: pixel, delay: long}],
+      )
+    },
+    "at most a day",
+  )
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  assert_panics(
+    fn() {
+      let empty = ui::ImageAnimation{
+        width: 2,
+        height: 2,
+        frames: [],
+        loops: 0,
+        matte: ui::rgb(0, 0, 0),
+        decoded: Maybe::new<ui::GifIndex>(),
+      }
+      let _ = ui::image(app.context, empty)
+    },
+    "at least one frame",
+  )
+}
+
+test fn animated_image_cell_fallback_composites_frames_over_the_matte() Void!Str {
+  let app = headless::new(1, 1)
+  defer app.destroy()
+  let translucent = [Byte::from(255), Byte::from(0), Byte::from(0), Byte::from(128)]
+  let image = ui::image(
+    app.context,
+    ui::image_animation(
+      1,
+      1,
+      [ui::ImageFrame{rgba: translucent, delay: 50}, ui::ImageFrame{rgba: translucent, delay: 50}],
+      matte: ui::rgb(0, 0, 200),
+    ),
+    styles: ui::style(width: ui::cells(1), height: ui::cells(1)),
+  )
+  app.root.add(image)
+  app.render()
+  let cell = app.frame().cell(0, 0).expect("image cell")
+  let top = cell.style.foreground.expect("top color")
+  testing::assert(
+    cell.grapheme == "▀" and top.red == 128 and top.green == 0 and top.blue == 100,
+    "Expected half-transparent red over the blue matte",
+  )
+}

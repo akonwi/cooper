@@ -77,6 +77,8 @@ fn source_rect(image: paint::ImagePlacement, region: geometry::Rect) geometry::R
 struct Resource {
   id: Int,
   revision: Int,
+  frame: Int,
+  retain: Bool,
   image: &mut vaxis::PixelImage,
   seen: Bool,
 }
@@ -100,7 +102,7 @@ impl Renderer {
   private fn mut resource(terminal: &mut vaxis::Vaxis, image: paint::ImagePlacement) &mut Resource {
     mut found = Maybe::new<&mut Resource>()
     for resource in self.resources {
-      if resource.id == image.id and resource.revision == image.revision {
+      if resource.id == image.id and resource.revision == image.revision and resource.frame == image.frame {
         found = Maybe::new<&mut Resource>(resource)
       }
     }
@@ -115,6 +117,8 @@ impl Renderer {
         let resource = &mut Resource{
           id: image.id,
           revision: image.revision,
+          frame: image.frame,
+          retain: image.retain,
           image: handle,
           seen: false,
         }
@@ -128,9 +132,13 @@ impl Renderer {
     for resource in self.resources {
       resource.seen = false
     }
+    // Frames of a retained animation stay uploaded while another of its
+    // frames shows, so that showing them again sends only a placement.
+    let shown = &mut List::new<paint::ImagePlacement>()
     for image, index in buffer.images {
       let visible = regions(buffer, image)
       if visible.size() > 0 {
+        shown.push(image)
         let resource = self.resource(terminal, image)
         resource.seen = true
         for region, placement in visible {
@@ -154,7 +162,15 @@ impl Renderer {
     }
     let retained = &mut List::new<&mut Resource>()
     for resource in self.resources {
-      if resource.seen {
+      mut keep = resource.seen
+      if resource.retain and not keep {
+        for image in shown.* {
+          if image.retain and image.id == resource.id and image.revision == resource.revision {
+            keep = true
+          }
+        }
+      }
+      if keep {
         retained.push(resource)
       } else {
         resource.image.Destroy()

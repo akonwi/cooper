@@ -281,6 +281,8 @@ test fn native_image_crop_uses_original_destination_after_two_axis_scroll() Void
   mut image = paint::ImagePlacement{
     id: 1,
     revision: 1,
+    frame: 0,
+    retain: false,
     order: 1,
     width: 300,
     height: 120,

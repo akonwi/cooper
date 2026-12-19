@@ -74,38 +74,39 @@ private fn render(page: Page, root: Str, routes: [Str: Str]) h::Html!Str {
   let links = page_links(page, root)
   let sections = section_links(markup)
   let content = h::main(
-    id: "main",
-    class: "container docs-layout",
-    attrs: [h::attr("tabindex", "-1")],
+    class: "docs-layout",
     children: [
-      h::aside(
-        class: "docs-sidebar docs-links",
+      h::div(
+        class: "docs-sidebar",
         children: [
-          h::nav(aria_label: "Documentation", children: [links]),
-          h::details(
-            class: "doc-contents",
-            children: [
-              h::summary(text: "On this page"),
-              h::nav(aria_label: "On this page", children: [sections]),
-            ],
+          h::nav(
+            aria_label: "Documentation",
+            class: "docs-links docs-guides",
+            children: [h::p(text: "Documentation", attrs: [h::aria("hidden", "true")]), links],
           ),
         ],
       ),
-      h::article(class: "doc", children: [h::raw(markup)]),
+      h::details(
+        class: "docs-contents",
+        children: [
+          h::summary(text: "On this page"),
+          h::nav(aria_label: "On this page", class: "docs-links docs-sections", children: [sections]),
+        ],
+      ),
+      h::nav(
+        aria_label: "On this page",
+        class: "docs-links docs-sections docs-outline",
+        children: [h::p(text: "On this page", attrs: [h::aria("hidden", "true")]), sections],
+      ),
+      h::article(id: "main", class: "doc", attrs: [h::attr("tabindex", "-1")], children: [h::raw(markup)]),
     ],
   )
   let menu = h::div(
-    class: "docs-menu docs-links",
+    class: "docs-links docs-menu",
+    role: "group",
+    aria_label: "Documentation",
     attrs: [h::flag("data-compact")],
-    children: [
-      h::div(role: "group", aria_label: "Documentation", children: [links]),
-      h::div(
-        role: "group",
-        aria_label: "On this page",
-        class: "docs-menu-sections",
-        children: [h::p(text: "On this page", attrs: [h::aria("hidden", "true")]), sections],
-      ),
-    ],
+    children: [links],
   )
   Result::ok(site::layout("{page.label} · Cooper", root, menu, content))
 }

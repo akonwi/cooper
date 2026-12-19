@@ -1,20 +1,26 @@
 # Cooper docs
 
-Build terminal interfaces in Ard. Cooper gives you controls for text, input,
-selection, and scrolling. Arrange them in a layout, then update them in response
-to input. Manage controls directly or use CUI to describe them from state.
+Build terminal interfaces in Ard. Cooper provides controls for text, input,
+selection, and scrolling. Manage controls directly or use CUI to describe the
+interface from application state.
 
 ## Start here
 
-[Build your first app](./getting-started.md). Install Cooper and make a terminal
-form that reads a name and shows a greeting when you press Enter.
+1. [Build your first app](./getting-started.md): install Cooper, connect an
+   input to a greeting, and run it in your terminal.
+2. [Arrange controls and handle input](./building-interfaces.md): extend the
+   form into two panes with a live preview and a separate submit action.
 
 ## Build an interface
 
-| I want to… | Read |
-| --- | --- |
-| Arrange a screen, choose a control, or move focus | [Controls, layout, and focus](./building-interfaces.md) |
-| Build a screen from application state | [Declarative components](./declarative.md) |
-| Bind a shortcut or change a control's keys | [Commands and keymaps](./keymaps.md) |
+- [Declarative components](./declarative.md): rebuild the form with CUI, then
+  add background work or a virtual list when you need one.
+- [Commands and keymaps](./keymaps.md): scope a shortcut to a focused control
+  or remap a built-in editing action.
 
-Look up signatures, options, and behavior in the [API reference](./api-reference.md).
+## Reference
+
+- [`cooper`](./api-reference.md#cooper): app lifecycle, screen modes, and UI-thread dispatch.
+- [`cooper/ui`](./api-reference.md#cooperui): retained controls and layout options.
+- [`cooper/cui`](./api-reference.md#coopercui): mounting, component context, and updates.
+- [`cooper/keymap`](./api-reference.md#cooperkeymap): commands, layers, and control maps.

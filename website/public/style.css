@@ -1,5 +1,10 @@
 /* Mica owns type, colors, controls, focus, and system light/dark appearance.
    These rules arrange Cooper's pages using its semantic tokens. */
+:root {
+  --radius-sm: .25rem;
+  --radius-md: .375rem;
+  --radius-lg: .625rem;
+}
 body { -webkit-font-smoothing: antialiased; }
 .container { width: min(960px, calc(100% - 64px)); margin-inline: auto; }
 .site-header { border-bottom: 1px solid var(--color-border); }
@@ -13,7 +18,7 @@ body { -webkit-font-smoothing: antialiased; }
 .hero-description { color: var(--color-text-muted); font-size: 18px; max-width: 64ch; margin: 0 0 var(--space-lg); }
 .actions { display: flex; gap: var(--space-sm); flex-wrap: wrap; align-items: center; }
 .showcase { margin-block: 0; }
-.terminal-frame { border: 1px solid var(--color-border); overflow: hidden; background: #11171e; }
+.terminal-frame { border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; background: #11171e; }
 .terminal-title { display: flex; align-items: center; gap: 8px; background: var(--color-surface-raised); padding: 12px 16px; }
 .terminal-dot { width: 10px; height: 10px; background: #ff5f57; border: 1px solid #00000012; border-radius: 50%; }
 .terminal-dot:nth-child(2) { background: #febc2e; }
@@ -27,8 +32,8 @@ body { -webkit-font-smoothing: antialiased; }
 .code-intro p { color: var(--color-text-muted); margin: 0 0 var(--space-xs); }
 .text-link { font-size: 14px; }
 .text-link span { margin-left: 4px; }
-.code-panel { border: 1px solid var(--color-border); background: var(--color-surface-raised); min-width: 0; }
-.code-panel pre { margin: 0; border: 0; padding: var(--space-lg); font: 13px/1.7 var(--font-mono); tab-size: 2; }
+.code-panel { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-raised); min-width: 0; }
+.code-panel pre { margin: 0; border: 0; border-radius: inherit; padding: var(--space-lg); font: 13px/1.7 var(--font-mono); tab-size: 2; }
 .code-panel pre code { font: inherit; }
 .site-footer { border-top: 1px solid var(--color-border); padding-block: var(--space-lg); display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-md); font-size: 12px; color: var(--color-text-muted); }
 .site-footer a { color: var(--color-text-muted); }
@@ -48,43 +53,120 @@ body { -webkit-font-smoothing: antialiased; }
   .site-footer { flex-direction: column; gap: var(--space-xs); }
 }
 
-/* Documentation uses the landing shell with an independent reading column. */
-.navigation a[aria-current] { color: var(--color-text); }
-.docs-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--space-xl); padding-block: var(--space-xl); }
-.docs-links { min-width: 0; font-size: 14px; }
-.docs-links ul { list-style: none; margin: 0; padding: 0; }
-.docs-links li { margin: 0 0 var(--space-xs); }
-.docs-links a { display: block; padding: 4px 8px; color: var(--color-text-muted); text-decoration: none; }
-.docs-links a:hover { color: var(--color-text); text-decoration: underline; }
-.docs-links a[aria-current="page"] { color: var(--color-text); font-weight: 700; background: var(--color-surface-raised); }
+/* The guides and outline are separate from the Markdown reading column. */
+html:has(.site-header[data-docs]) {
+  --docs-header-height: 3.5rem;
+  --docs-gutter: clamp(1rem, 2.5vw, 2.5rem);
+  --docs-width: 80rem;
+  scroll-padding-block-start: calc(var(--docs-header-height) + 1rem);
+}
+.site-header[data-docs] { position: sticky; inset-block-start: 0; z-index: 1; background: var(--color-surface); }
+.navigation[data-docs] {
+  width: min(var(--docs-width), calc(100% - 2 * var(--docs-gutter)));
+  min-height: var(--docs-header-height);
+  --header-pad: .25rem;
+}
+.navigation[data-docs] a[aria-current="true"] { color: var(--color-text); font-weight: 650; }
 .navigation[data-docs] > [data-menu] { --m-header-collapse: 0; }
+.site-header[data-docs] ~ .site-footer { width: min(var(--docs-width), calc(100% - 2 * var(--docs-gutter))); }
+
+.docs-layout {
+  display: grid;
+  grid-template-columns: 14.5rem minmax(0, 45rem) clamp(10rem, 16vw, 14rem);
+  grid-template-areas: "sidebar article outline";
+  justify-content: center;
+  column-gap: var(--docs-gutter);
+  max-width: calc(var(--docs-width) + 2 * var(--docs-gutter));
+  min-height: calc(100svh - var(--docs-header-height));
+  margin-inline: auto;
+  padding-inline: var(--docs-gutter);
+  --docs-top-space: clamp(1.75rem, 4vw, 3rem);
+}
+.docs-sidebar {
+  grid-area: sidebar;
+  border-inline-end: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  /* Extend the rail tint through the outer gutter. */
+  box-shadow: calc(-1 * var(--docs-gutter)) 0 var(--color-surface-raised);
+}
+.docs-links { min-width: 0; font-size: .875rem; }
+.docs-links p { font-weight: 650; margin-block: 0 .5rem; }
+.docs-links ul { list-style: none; margin: 0; padding: 0; }
+.docs-links li { margin: 0; }
+.docs-links a { display: block; color: var(--color-text-muted); text-decoration: none; overflow-wrap: anywhere; }
+.docs-links a:hover { color: var(--color-text); text-decoration: underline; }
+.docs-guides { padding: var(--docs-top-space) .875rem 1rem .125rem; }
+.docs-guides p { padding-inline: .625rem; }
+:is(.docs-guides, .docs-menu) a { padding: .5rem .625rem; border-radius: var(--radius-md); }
+.docs-links a[aria-current="page"] { color: var(--color-text); font-weight: 650; background: var(--neutral-4); }
 .docs-menu { display: none; }
 .navigation[data-docs] > nav[popover] > a[aria-current="true"] { display: none; }
-.navigation > nav[popover] > .docs-menu { display: block; flex-shrink: 0; border-block-start: 0; text-align: start; }
+.navigation > nav[popover] > .docs-menu { display: block; flex-shrink: 0; border-block-start: 0; }
 .docs-menu a { display: flex; align-items: center; min-height: 2.75rem; }
-.docs-menu li { margin-block-end: var(--space-2xs); }
-.docs-menu-sections, nav[popover] > .docs-menu + a { border-top: 1px solid var(--color-border); }
-.docs-menu-sections p { margin: var(--space-xs) var(--space-xs) 0; font-weight: 600; }
-.doc-contents { margin-top: var(--space-md); }
-.doc-contents summary { cursor: pointer; }
-.doc-contents nav { margin-top: var(--space-xs); }
-.doc { min-width: 0; overflow-wrap: anywhere; }
-.doc h1 { margin-top: 0; font-size: clamp(28px, 4vw, 38px); }
-.doc h2 { margin-top: var(--space-xl); }
-.doc pre { overflow-x: auto; tab-size: 2; }
-.doc pre code { white-space: pre; }
-.doc img { max-width: 100%; height: auto; }
-@media (min-width: 801px) {
-  .docs-sidebar { position: sticky; top: var(--space-lg); align-self: start; max-height: calc(100vh - 2 * var(--space-lg)); overflow: auto; padding: 2px; }
+nav[popover] > .docs-menu + a { border-top: 1px solid var(--color-border); }
+
+.docs-outline { grid-area: outline; align-self: start; padding: var(--docs-top-space) 0 1rem .25rem; }
+.docs-guides, .docs-outline {
+  position: sticky;
+  top: calc(var(--docs-header-height) + 1px);
+  max-height: calc(100dvh - var(--docs-header-height) - 1px);
+  overflow-y: auto;
 }
-@media (max-width: 800px) {
-  /* Match the sidebar breakpoint, but only when Mica's container is available. */
+.docs-outline ul { border-inline-start: 1px solid var(--color-border); }
+.docs-sections a { padding: .375rem .75rem; }
+.docs-sections a:focus-visible { outline-offset: -2px; }
+.docs-contents { grid-area: contents; display: none; }
+
+.doc {
+  grid-area: article;
+  min-width: 0;
+  padding-block: var(--docs-top-space) 3.5rem;
+  font-size: 1.0625rem;
+  line-height: 1.68;
+  overflow-wrap: anywhere;
+  --flow-space: 1.25rem;
+}
+.doc h1 { margin-block: 0 1rem; font-size: clamp(1.875rem, 3vw, 2.375rem); letter-spacing: -.025em; }
+.doc h1 + p { font-size: 1.125rem; color: var(--color-text-muted); }
+.doc h2 { margin-block: 2.75rem .875rem; padding-block-start: 1.125rem; border-block-start: 1px solid var(--color-border); font-size: 1.5rem; letter-spacing: -.015em; }
+.doc h3 { margin-block: 2rem .75rem; font-size: 1.1875rem; }
+.doc a { color: var(--accent-11); text-underline-offset: .15em; }
+.doc a:hover { color: var(--color-text); }
+.doc table { font-size: .9375rem; }
+.doc th, .doc td { vertical-align: top; }
+.doc th { background: var(--color-surface-raised); font-weight: 600; }
+.doc pre { padding: 1rem 1.125rem; border-radius: var(--radius-lg); overflow-x: auto; font: .875rem/1.6 var(--font-mono); tab-size: 2; }
+.doc pre code { font: inherit; white-space: pre; }
+.doc img { max-width: 100%; height: auto; border-radius: var(--radius-lg); }
+
+@media (max-width: 72rem) {
+  .docs-layout {
+    grid-template-columns: 14.5rem minmax(0, 45rem);
+    grid-template-areas: "sidebar contents" "sidebar article";
+    grid-template-rows: auto 1fr;
+  }
+  .docs-outline { display: none; }
+  .docs-contents { display: block; margin: 0; }
+  .docs-contents summary { min-height: 2.75rem; }
+  .docs-contents::details-content { transition: none; }
+  .docs-contents a { padding-block: .75rem; }
+}
+@media (max-width: 50rem) {
   @container m-header (width >= 0px) {
     .navigation[data-docs] > [data-menu] { --m-header-collapse: 1; }
   }
-  .site-header:has(.navigation[data-m-header-collapsed]) + .docs-layout > .docs-sidebar { display: none; }
-  .docs-layout { grid-template-columns: 1fr; gap: var(--space-lg); }
-  .docs-sidebar { border-bottom: 1px solid var(--color-border); padding-bottom: var(--space-md); }
+  .site-header[data-docs]:not(:has([data-m-header-collapsed])) { position: static; }
+  .site-header[data-docs]:has([data-m-header-collapsed]) + .docs-layout > .docs-sidebar { display: none; }
+  .docs-layout { grid-template-columns: minmax(0, 45rem); grid-template-areas: "sidebar" "contents" "article"; grid-template-rows: auto auto 1fr; }
+  .docs-sidebar { border: 0; border-block-end: 1px solid var(--color-border); box-shadow: none; }
+  .docs-guides { position: static; padding: .75rem; }
+  .docs-contents { margin-inline: calc(-1 * var(--docs-gutter)); padding-inline: var(--docs-gutter); }
+  .docs-contents summary { padding-block: .5rem; }
+  .doc { font-size: 1rem; }
+  .doc pre { padding: .875rem 1rem; font-size: .8125rem; }
+  .doc th, .doc td { padding: .5rem; }
+  /* Keep names and signatures readable next to longer explanations. */
+  .doc :is(th, td):first-child:nth-last-child(2) { width: 40%; }
 }
 
 .shiki code { background: transparent; color: inherit; }

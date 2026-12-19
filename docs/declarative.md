@@ -9,10 +9,10 @@ without adopting CUI.
 If you haven't opened a Cooper app before, [build a greeting form](./getting-started.md)
 first.
 Read [About components](#about-components) before writing your first component,
-then [build a controlled form](#build-a-controlled-form). Skip the background
-work and virtual list tasks until your application needs them. If you already
-have a mounted view, use the [CUI reference](#cui-reference) to look up lifetime,
-focus, and update behavior.
+then [build a controlled form](#build-a-controlled-form). To set up and tear
+down a resource with a component, [use lifecycle hooks](#use-lifecycle-hooks).
+Use the [CUI reference](#cui-reference) to look up lifetime, focus, and update
+behavior.
 
 ## About components
 
@@ -170,6 +170,123 @@ owning model, keyed by item ID, so that they survive a row's removal. If the
 owner frequently renders the same large collection, create a `virtual_list_source`
 when the data changes and pass it to `virtual_list_from`. See
 [Virtual list behavior](#virtual-list-behavior) for sizing and source changes.
+
+## Use lifecycle hooks
+
+Implement `cui::Lifecycle` alongside `cui::Component` on the same type. Keep
+`render` for describing the view. In `mounted`, start work or register a
+listener once per mount. In `unmounting`, release resources that CUI doesn't
+own. Implement both methods, even if one has an empty body.
+
+In the project from [Getting started](./getting-started.md#install-cooper),
+save this as `main.ard`. The panel registers an app-wide listener when it opens
+and removes the listener when it closes. The count lives outside the panel,
+so closing the panel doesn't reset it.
+
+`create_demo` and `create_panel` are functions defined below. Pass them to
+`cui::child` without calling them: CUI calls the function with the props when
+it creates the component.
+
+```ard
+use cooper
+use cooper/cui
+use cooper/event
+
+struct Counter {
+  presses: Int,
+}
+
+struct Props {
+  app: cooper::App,
+  counter: &mut Counter,
+}
+
+struct Panel {
+  props: &mut Props,
+  remove_key_listener: fn(),
+}
+
+fn create_panel(props: &mut Props) &mut Panel {
+  &mut Panel{props, remove_key_listener: fn() {}}
+}
+
+impl cui::Component for Panel {
+  fn mut render() cui::View {
+    cui::text("Panel open. Press Ctrl+G to count.")
+  }
+}
+
+impl cui::Lifecycle for Panel {
+  fn mut mounted(ctx: cui::Context) {
+    self.remove_key_listener = self.props.app.on_key(fn(key: &mut event::KeyEvent) {
+      if key.event_type == event::KeyEventType::press and key.matches("g", ctrl: true) {
+        key.prevent_default()
+        self.props.counter.presses =+ 1
+        ctx.invalidate_root()
+      }
+    })
+  }
+
+  fn mut unmounting(ctx: cui::Context) {
+    self.remove_key_listener()
+  }
+}
+
+struct Demo {
+  props: &mut Props,
+  show_panel: Bool,
+}
+
+fn create_demo(props: &mut Props) &mut Demo {
+  &mut Demo{props, show_panel: true}
+}
+
+impl cui::Component for Demo {
+  fn mut render() cui::View {
+    let toggle = cui::input(
+      "",
+      placeholder: "Press Enter to toggle the panel",
+      autofocus: true,
+      on_submit: fn(value: Str, ctx: cui::Context) {
+        self.show_panel = not self.show_panel
+      },
+    )
+    let counter = cui::text("Count: {self.props.counter.presses}")
+    if self.show_panel {
+      cui::box([toggle, counter, cui::child(create_panel, self.props.*, key: "panel")])
+    } else {
+      cui::box([toggle, counter, cui::text("Panel closed.")])
+    }
+  }
+}
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let renderer = cui::mount(
+    app,
+    cui::child(create_demo, Props{app, counter: &mut Counter{presses: 0}}),
+  )
+  defer renderer.destroy()
+  app.run().expect("run lifecycle demo")
+}
+```
+
+1. Run `ard run main.ard`. With the panel open, press Ctrl+G: the count becomes 1.
+2. Press Enter to close the panel, then press Ctrl+G. The count stays at 1.
+3. Press Enter to reopen it. Press Ctrl+G again: the count becomes 2, because
+   only the new panel's listener is registered. Press Ctrl+C to quit.
+
+The app-wide `app.on_key` registration is not tied to the panel, so the panel
+stores the remover returned in `mounted` and calls it directly in `unmounting`.
+For a component's own Runtime subscriptions, prefer `ctx.on_key` and the other
+[context subscription methods](#component-scoped-runtime-subscriptions): CUI
+removes them automatically. This example calls `ctx.invalidate_root()` because
+the counter is rendered by the parent, outside the panel's subtree.
+
+The parent omits the panel from the next view to unmount it. Hiding it with
+`ui::Display::none` would leave the panel and its listener active. See the
+[`cui::Lifecycle` reference](./api-reference.md#cuilifecycle) for hook timing.
 
 ## CUI reference
 

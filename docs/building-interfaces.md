@@ -1,8 +1,8 @@
 # Controls, layout, and focus
 
-Start with the [greeting form](./getting-started.md#make-a-form). Use this guide
-to choose controls, arrange them in rows and columns, and direct input to the
-right field.
+Extend the [greeting form](./getting-started.md#make-a-form) into a two-pane
+app: type in one pane, see a live preview in the other, and press Enter to
+confirm. This guide uses retained controls directly.
 
 ## Choose a control
 
@@ -24,28 +24,61 @@ options and methods.
 
 ## Arrange controls in rows and columns
 
-A Box stacks its children from top to bottom by default. Set
-`flex_direction: ui::FlexDirection::row` in its style to place them side by
-side. Nest a column inside a row to build a sidebar beside a main pane.
-
-- Set `width` or `height` with `ui::cells(n)` for a size in terminal columns
-  or rows. Use `ui::percent(100.0)` to fill a dimension when the parent gives
-  that dimension a size.
-- Use `gap` between children and `padding` between the children and the box's
-  edges. Both can be specified in terminal cells.
-- Set `flex_grow: 1.0` on a pane to let it take spare room along the parent's
-  layout direction. Set `flex_shrink: 0.0` on a sidebar when it must keep its
-  width; make sure the remaining pane can fit on a narrow terminal.
-
-To try another orientation, change the greeting form's `ui::style` to:
+In the project you set up in [Getting started](./getting-started.md#install-cooper),
+replace `main.ard` with this version:
 
 ```ard
-ui::style(flex_direction: ui::FlexDirection::row, gap: ui::cells(1))
+use cooper
+use cooper/ui
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let ctx = app.context
+
+  let row = ui::box(
+    ctx,
+    styles: ui::style(flex_direction: ui::FlexDirection::row, gap: ui::cells(2)),
+  )
+  let form = ui::box(ctx, styles: ui::style(width: ui::cells(20), flex_shrink: 0.0))
+  let name = ui::input(ctx, placeholder: "Type your name")
+  let preview = ui::text(ctx, content: "Preview: (empty)")
+  let status = ui::text(ctx, content: "Press Enter to confirm.")
+  let output = ui::box(ctx, styles: ui::style(flex_grow: 1.0))
+
+  form.add(name)
+  output.add(preview)
+  output.add(status)
+  row.add(form)
+  row.add(output)
+  app.root.add(row)
+  name.focus()
+
+  let _ = name.on_input(fn(value: Str) {
+    preview.set_content("Preview: {value}")
+  })
+  let _ = name.on_submit(fn(value: Str) {
+    status.set_content("Confirmed: {value}")
+  })
+  app.run().expect("run preview app")
+}
 ```
 
-The input and greeting now appear side by side. Resize the terminal to check
-that both remain usable. If they need their own lines on narrow terminals, keep
-the column layout.
+Run `ard run main.ard`. Type `Ada`: the right pane shows `Preview: Ada`, but
+still says `Press Enter to confirm.` Press Enter to change the status to
+`Confirmed: Ada`. Edit the name again to see that the preview changes without
+replacing the confirmed value. Press Ctrl+C to quit.
+
+The outer Box is a row; the inner Boxes stack children vertically by default.
+The form stays 20 cells wide because it has a fixed width and `flex_shrink: 0.0`.
+The output takes the spare width because it has `flex_grow: 1.0`. Resize the
+terminal to see what happens as that space shrinks. If the panes need their own
+lines on narrow terminals, switch the outer Box to `ui::FlexDirection::column`
+and remove the form's fixed width.
+
+For other layouts, use `ui::percent(100.0)` when the parent gives that dimension
+a size. `gap` adds space between siblings; `padding` adds space inside the box.
+See [layout options](./api-reference.md#uistyle) for defaults and sizing values.
 
 ## Move focus and handle input
 
@@ -76,3 +109,10 @@ without moving keyboard focus.
 
 If you're building with CUI and the list is too large to mount every row, use a
 [virtual list](./declarative.md#virtual-lists).
+
+## Next steps
+
+- [Bind a shortcut](./keymaps.md#register-a-scope) when an action needs its own key.
+- [Build a controlled form with CUI](./declarative.md#build-a-controlled-form)
+  if you want component state to drive updates instead of setting controls directly.
+- [Look up constructors and methods](./api-reference.md#controls).

@@ -1,0 +1,34 @@
+use cooper
+use cooper/ui
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let ctx = app.context
+
+  let row = ui::box(
+    ctx,
+    styles: ui::style(flex_direction: ui::FlexDirection::row, gap: ui::cells(2)),
+  )
+  let form = ui::box(ctx, styles: ui::style(width: ui::cells(20), flex_shrink: 0.0))
+  let name = ui::input(ctx, placeholder: "Type your name")
+  let preview = ui::text(ctx, content: "Preview: (empty)")
+  let status = ui::text(ctx, content: "Press Enter to confirm.")
+  let output = ui::box(ctx, styles: ui::style(flex_grow: 1.0))
+
+  form.add(name)
+  output.add(preview)
+  output.add(status)
+  row.add(form)
+  row.add(output)
+  app.root.add(row)
+  name.focus()
+
+  let _ = name.on_input(fn(value: Str) {
+    preview.set_content("Preview: {value}")
+  })
+  let _ = name.on_submit(fn(value: Str) {
+    status.set_content("Confirmed: {value}")
+  })
+  app.run().expect("run preview app")
+}

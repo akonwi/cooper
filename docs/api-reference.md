@@ -1,7 +1,16 @@
 # API reference
 
-Use this page to look up the app lifecycle, retained controls, declarative views,
-and shortcut APIs. For a complete first program, see [Getting started](./getting-started.md).
+Look up Cooper's public APIs by package. For a complete first program, see
+[Getting started](./getting-started.md).
+
+## Find an API
+
+| Import | Go to |
+| --- | --- |
+| `cooper` | [Create an app](#cooperapp), [run or start the loop](#app), [configure the screen](#screen-configuration), [attach controls](#root), [dispatch from a worker](#runtimedispatch) |
+| `cooper/ui` | [Control constructors](#controls), [input and focus methods](#input-and-focus), [layout options](#uistyle) |
+| `cooper/cui` | [Mount a view](#cuimount-and-cuichild), [lifecycle hooks](#cuilifecycle), [component context](#component-context) |
+| `cooper/keymap` | [Commands and bindings](#commands-and-bindings), [focus scopes](#focus-scopes), [control maps](#control-maps) |
 
 Create controls with one app's Runtime and attach them to that app's tree.
 Keep tree and control mutations on the UI thread. To update the UI from a
@@ -85,17 +94,22 @@ arguments; optional styling and input options are covered below.
 | `ui::divider(ctx, styles: ...)` | Returns a divider that takes one layout row by default. |
 | `ui::image(ctx, source, styles: ...)` | Takes `ui::ImageData`; use `ui::decode_image(bytes)` to turn encoded image bytes into `ImageData!Str`. Use `set_source` to replace it. |
 
-Input and TextArea expose `value()`, `set_value(value)`, `on_input`, and
-`on_submit`. A listener takes the current string and returns nothing;
-registration returns a function that removes the listener. `on_input` reports
-edits and changes to the normalized value from `set_value`. `on_submit` reports
-the current value on a successful submit. An Input below `min_length` can
-handle a submit key without calling `on_submit`. Select's `on_change` and `on_submit` receive `ui::SelectSelection`, which holds
-the choice's `index` and `option`.
+### Input and focus
 
-Call `focus()` on a focusable control after attaching it. It returns whether
-the focus request succeeds. Use [control maps](#control-maps) to change editing
-keys without replacing the control's behavior.
+Both Input and TextArea expose these methods:
+
+| Method | Contract |
+| --- | --- |
+| `value() Str` | Reads the current text. |
+| `set_value(value: Str)` | Replaces the text. If the normalized value changes, it notifies input listeners. |
+| `on_input(handler: fn(Str)) fn()` | Reports edits and programmatic value changes. Returns a function that removes the listener. |
+| `on_submit(handler: fn(Str)) fn()` | Reports the value on successful submit and returns a listener remover. Input can consume a submit key without notifying this listener if the value is shorter than `min_length`. |
+| `focus() Bool` | Requests keyboard focus. Attach the control before calling it; the return value tells you whether the request succeeded. |
+| `is_focused() Bool` | Reports whether the control currently has keyboard focus. |
+
+Select's `on_change` and `on_submit` receive `ui::SelectSelection`, which holds
+the choice's `index` and `option`. Use [control maps](#control-maps) to change
+editing keys without replacing the control's behavior.
 
 ### `ui::style`
 
@@ -134,6 +148,20 @@ Use `cui::input`, `cui::text_area`, `cui::text`, `cui::box`, and
 `cui::Context` as the final argument. For a large collection, pass items,
 `item_key`, and `render_item` to [`cui::virtual_list`](./declarative.md#virtual-lists).
 
+### `cui::Lifecycle`
+
+An optional trait for a type that implements `cui::Component`. Implement both
+hooks. Cooper calls them on the UI thread; neither runs on ordinary rerenders
+of a retained component.
+
+| Hook | When it runs |
+| --- | --- |
+| `fn mut mounted(ctx: cui::Context)` | Once per mount, child-first, after controls and refs are attached. Layout may not have run yet. |
+| `fn mut unmounting(ctx: cui::Context)` | Once when that mount is retired, after descendants retire. Its context is canceled and its controls and refs are no longer available. Release resources directly; don't dispatch cleanup through this context. |
+
+See the [runnable lifecycle example](./declarative.md#use-lifecycle-hooks) for
+registering a listener and removing it on unmount.
+
 ### Component context
 
 | Member | Contract |
@@ -171,6 +199,19 @@ Use `with(args)` to supply a value or `with_lazy(provider)` to supply an
 argument at invocation time. Use `with()` for a command without arguments.
 See [Layer lifetime and precedence](./keymaps.md#layer-lifetime-and-precedence)
 for how a key selects a binding.
+
+### Focus scopes
+
+Pass a scope to `keymap::layer` to decide when its bindings can run:
+
+| Scope | When bindings are eligible |
+| --- | --- |
+| `keymap::application()` | Regardless of which control is focused. This is the default. |
+| `keymap::focus(target)` | When `target` has focus. |
+| `keymap::focus_within(target)` | When `target` or one of its descendants has focus. |
+
+Scope controls eligibility, not focus movement. See the [scoped shortcut
+example](./keymaps.md#register-a-scope) for registering and removing a layer.
 
 ### Control maps
 

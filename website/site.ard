@@ -42,6 +42,7 @@ fn layout(title: Str, root: Str, docs_menu: h::Html?, content: h::Html) h::Html 
       h::a(class: "skip-link", href: "#main", text: "Skip to content"),
       h::header(
         class: "site-header",
+        attrs: [h::attr_if(docs, h::flag("data-docs"))],
         children: [
           h::el(
             "m-header",

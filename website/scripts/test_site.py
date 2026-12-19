@@ -24,8 +24,8 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.elements = []
-        self.site_nav = []
-        self.in_site_nav = False
+        self.navs = {}
+        self.nav = None
         self.text = {"h1": ""}
         self.ard_blocks = []
         self.capture = None
@@ -35,10 +35,11 @@ class Page(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         self.elements.append((tag, attrs))
-        if tag == "nav" and attrs.get("id") == "site-nav":
-            self.in_site_nav = True
-        elif self.in_site_nav:
-            self.site_nav.append((tag, attrs))
+        if tag == "nav":
+            self.nav = attrs.get("id", attrs.get("class"))
+            self.navs[self.nav] = []
+        elif self.nav is not None:
+            self.navs[self.nav].append((tag, attrs))
         if tag == "code" and attrs.get("class") == "language-ard":
             self.ard_blocks.append("")
             self.capture = "code"
@@ -47,7 +48,7 @@ class Page(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == "nav":
-            self.in_site_nav = False
+            self.nav = None
         if tag == self.capture:
             self.capture = None
 
@@ -141,37 +142,46 @@ class SiteTests(unittest.TestCase):
             page = self.pages[DIST / route / "index.html"]
             first_line = (REPO / "docs" / filename).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(page.text["h1"], first_line.removeprefix("# "))
-            self.assertIn(("article", {"class": "doc"}), page.elements)
-            self.assertEqual(sum(a.get("aria-current") == "page" for _, a in page.elements), 2)
+            self.assertIn(("article", {"id": "main", "class": "doc", "tabindex": "-1"}), page.elements)
+            self.assertIn(("a", {"class": "skip-link", "href": "#main"}), page.elements)
             if filename != "README.md":
                 self.assertIn(("code", {"class": "language-ard"}), page.elements)
         overview = (DIST / "docs/index.html").read_text(encoding="utf-8")
         # Check links in the rendered Markdown itself, not just the sidebar.
         article = overview.split("<article", 1)[1].split("</article>", 1)[0]
         for route in DOCS:
-            if route != "docs/":
+            if route not in ("docs/", "docs/api-reference/"):
                 self.assertIn(f'href="../{route}"', article)
+        for package in ("cooper", "cooperui", "coopercui", "cooperkeymap"):
+            self.assertIn(f'href="../docs/api-reference/#{package}"', article)
         for prefix in ("/tree/main/docs/adrs", "/blob/main/benchmarks/", "/blob/main/docs/development.md"):
             self.assertNotIn(GITHUB + prefix, article)
         keymaps = self.pages[DIST / "docs/keymaps/index.html"]
         self.assertIn("#register-a-scope", keymaps.links)
 
-    def test_mobile_menu_links_to_guides_and_page_sections(self):
-        self.assertFalse(any("data-compact" in a for _, a in self.landing.site_nav))
+    def test_guide_navigation_marks_the_same_page_in_the_rail_and_mobile_menu(self):
+        self.assertFalse(any("data-compact" in a for _, a in self.landing.navs["site-nav"]))
         for route in DOCS:
             with self.subTest(route=route):
                 page = self.pages[DIST / route / "index.html"]
-                self.assertTrue(any("data-compact" in a for _, a in page.site_nav))
+                self.assertTrue(any("data-compact" in a for _, a in page.navs["site-nav"]))
                 root = "../" * route.count("/")
-                links = [a for t, a in page.site_nav if t == "a"]
-                self.assertEqual([a["href"] for a in links if a.get("aria-current") == "page"],
-                                 [root + route])
-                self.assertEqual(
-                    [a["href"] for a in links if a["href"].startswith("#")],
-                    ["#" + a["id"] for t, a in page.elements if t == "h2"],
-                )
-                for target in DOCS:
-                    self.assertIn(root + target, [a["href"] for a in links])
+                expected = [root + target for target in DOCS]
+                for nav in ("site-nav", "docs-links docs-guides"):
+                    links = [a for t, a in page.navs[nav] if t == "a" and a["href"] in expected
+                             and a.get("aria-current") != "true"]
+                    self.assertEqual([a["href"] for a in links], expected)
+                    self.assertEqual([a["href"] for a in links if a.get("aria-current") == "page"],
+                                     [root + route])
+
+    def test_section_navigation_matches_the_article_in_both_layouts(self):
+        for route in DOCS:
+            with self.subTest(route=route):
+                page = self.pages[DIST / route / "index.html"]
+                self.assertIn(("details", {"class": "docs-contents"}), page.elements)
+                expected = ["#" + a["id"] for t, a in page.elements if t == "h2"]
+                for nav in ("docs-links docs-sections", "docs-links docs-sections docs-outline"):
+                    self.assertEqual([a["href"] for t, a in page.navs[nav] if t == "a"], expected)
 
     def test_docs_do_not_require_a_repository_checkout(self):
         for route in DOCS:
@@ -187,6 +197,7 @@ class SiteTests(unittest.TestCase):
     def test_copyable_programs_match_tested_apps(self):
         examples = {
             "getting-started": "first_app.ard",
+            "building-interfaces": "fixtures/docs_layout.ard",
             "declarative": "fixtures/docs_cui.ard",
             "keymaps": "fixtures/docs_keymap.ard",
         }
@@ -195,6 +206,11 @@ class SiteTests(unittest.TestCase):
                 page = self.pages[DIST / f"docs/{route}/index.html"]
                 source = (REPO / "examples" / filename).read_text(encoding="utf-8")
                 self.assertEqual(page.ard_blocks[0], source.removesuffix("\n"))
+
+    def test_copyable_lifecycle_program_matches_tested_app(self):
+        guide = self.pages[DIST / "docs/declarative/index.html"]
+        source = (REPO / "examples/fixtures/docs_cui_lifecycle.ard").read_text(encoding="utf-8")
+        self.assertIn(source.removesuffix("\n"), guide.ard_blocks)
 
     def test_static_highlighting_and_greeting_screenshot(self):
         for file, page in self.pages.items():

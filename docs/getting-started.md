@@ -78,5 +78,6 @@ container under it. If typing doesn't reach the input, check that you requested
 focus after attaching it. If the program can't open the terminal, run it
 without redirecting input or output.
 
-Next, use [Controls, layout, and focus](./building-interfaces.md) to add more
-fields or turn the form into a layout with two panes.
+Next, [turn this form into a two-pane app](./building-interfaces.md) and use
+`on_input` for live updates without changing what Enter does. To look up the
+startup or shutdown calls from this example, see the [`App` reference](./api-reference.md#app).

@@ -1,0 +1,82 @@
+use cooper
+use cooper/cui
+use cooper/event
+
+struct Counter {
+  presses: Int,
+}
+
+struct Props {
+  app: cooper::App,
+  counter: &mut Counter,
+}
+
+struct Panel {
+  props: &mut Props,
+  remove_key_listener: fn(),
+}
+
+fn create_panel(props: &mut Props) &mut Panel {
+  &mut Panel{props, remove_key_listener: fn() {}}
+}
+
+impl cui::Component for Panel {
+  fn mut render() cui::View {
+    cui::text("Panel open. Press Ctrl+G to count.")
+  }
+}
+
+impl cui::Lifecycle for Panel {
+  fn mut mounted(ctx: cui::Context) {
+    self.remove_key_listener = self.props.app.on_key(fn(key: &mut event::KeyEvent) {
+      if key.event_type == event::KeyEventType::press and key.matches("g", ctrl: true) {
+        key.prevent_default()
+        self.props.counter.presses =+ 1
+        ctx.invalidate_root()
+      }
+    })
+  }
+
+  fn mut unmounting(ctx: cui::Context) {
+    self.remove_key_listener()
+  }
+}
+
+struct Demo {
+  props: &mut Props,
+  show_panel: Bool,
+}
+
+fn create_demo(props: &mut Props) &mut Demo {
+  &mut Demo{props, show_panel: true}
+}
+
+impl cui::Component for Demo {
+  fn mut render() cui::View {
+    let toggle = cui::input(
+      "",
+      placeholder: "Press Enter to toggle the panel",
+      autofocus: true,
+      on_submit: fn(value: Str, ctx: cui::Context) {
+        self.show_panel = not self.show_panel
+      },
+    )
+    let counter = cui::text("Count: {self.props.counter.presses}")
+    if self.show_panel {
+      cui::box([toggle, counter, cui::child(create_panel, self.props.*, key: "panel")])
+    } else {
+      cui::box([toggle, counter, cui::text("Panel closed.")])
+    }
+  }
+}
+
+fn main() {
+  let app = cooper::app().expect("open terminal")
+  defer app.destroy()
+  let renderer = cui::mount(
+    app,
+    cui::child(create_demo, Props{app, counter: &mut Counter{presses: 0}}),
+  )
+  defer renderer.destroy()
+  app.run().expect("run lifecycle demo")
+}

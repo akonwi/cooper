@@ -119,9 +119,11 @@ impl cui::Component for AnimatedHost {
     if self.props.model.animated {
       cui::animated_image(
         ui::image_animation(
+          2,
+          2,
           [
-            ui::ImageFrame{image: solid(2, 2, 255, 0, 0, 255), delay: 100},
-            ui::ImageFrame{image: solid(2, 2, 0, 255, 0, 255), delay: 100},
+            ui::ImageFrame{rgba: solid(2, 2, 255, 0, 0, 255).rgba, delay: 100},
+            ui::ImageFrame{rgba: solid(2, 2, 0, 255, 0, 255).rgba, delay: 100},
           ],
         ),
         self.props.model.source_id,

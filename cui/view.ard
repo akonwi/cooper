@@ -373,7 +373,6 @@ fn image(source: ui::ImageData, source_id: Str, key: Str?, styles: ui::Style?) V
 // from the first frame only when `source_id` changes.
 fn animated_image(source: ui::ImageAnimation, source_id: Str, key: Str?, styles: ui::Style?) View {
   let result = &mut base(Kind::image, key, styles)
-  result.image = Maybe::new(source.frames.at(0).expect("first frame").image)
   result.animation = Maybe::new(source)
   result.value = source_id
   View{internal: result.*}

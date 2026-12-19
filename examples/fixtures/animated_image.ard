@@ -25,7 +25,7 @@ private fn frames() [ui::ImageFrame] {
       }
       y =+ 1
     }
-    result.push(ui::ImageFrame{image: ui::image_data(32, 16, pixels.*), delay: 80})
+    result.push(ui::ImageFrame{rgba: ui::image_data(32, 16, pixels.*).rgba, delay: 80})
     frame =+ 1
   }
   result.*
@@ -51,7 +51,7 @@ fn main() {
   )
   let image = ui::animated_image(
     app.context,
-    ui::image_animation(frames(), loops: loops),
+    ui::image_animation(32, 16, frames(), loops: loops),
     styles: ui::style(width: ui::cells(32), height: ui::cells(8), flex_shrink: 0.0),
   )
   root.add(image)
@@ -61,7 +61,7 @@ fn main() {
       if received.matches("q") {
         app.destroy()
       } else if received.matches("s") {
-        image.set_source(frames().at(3).expect("still").image)
+        image.set_source(ui::image_rgba(32, 16, frames().at(3).expect("still").rgba))
       }
     }
   })

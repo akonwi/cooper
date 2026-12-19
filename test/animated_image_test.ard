@@ -16,9 +16,9 @@ private fn solid(red: Int) ui::ImageData {
 // Three frames shown for 50, 100, and 50 milliseconds.
 private fn frames() [ui::ImageFrame] {
   [
-    ui::ImageFrame{image: solid(10), delay: 50},
-    ui::ImageFrame{image: solid(20), delay: 100},
-    ui::ImageFrame{image: solid(30), delay: 50},
+    ui::ImageFrame{rgba: solid(10).rgba, delay: 50},
+    ui::ImageFrame{rgba: solid(20).rgba, delay: 100},
+    ui::ImageFrame{rgba: solid(30).rgba, delay: 50},
   ]
 }
 
@@ -58,7 +58,7 @@ private fn assert_panics(action: fn(), expected: Str) Void!Str {
 test fn animated_image_shows_frames_for_their_delays_and_loops() Void!Str {
   let app = headless::new(4, 2)
   defer app.destroy()
-  let image = mount(app, ui::image_animation(frames()))
+  let image = mount(app, ui::image_animation(2, 2, frames()))
   let first = native(app)
   try testing::assert(first.frame == 0 and first.retain, "Expected the first retained frame")
   try testing::assert(first.rgba.at(0).expect("red") == 10, "Expected first frame pixels")
@@ -86,7 +86,7 @@ test fn animated_image_shows_frames_for_their_delays_and_loops() Void!Str {
 test fn animated_image_stops_on_its_last_frame_after_its_loops() Void!Str {
   let app = headless::new(4, 2)
   defer app.destroy()
-  let image = mount(app, ui::image_animation(frames(), loops: 2))
+  let image = mount(app, ui::image_animation(2, 2, frames(), loops: 2))
   let _ = native(app)
   app.advance_time(0)
   app.advance_time(200)
@@ -114,7 +114,7 @@ test fn animated_image_stops_on_its_last_frame_after_its_loops() Void!Str {
 test fn animated_image_pauses_while_the_terminal_loses_focus() Void!Str {
   let app = headless::new(4, 2)
   defer app.destroy()
-  let image = mount(app, ui::image_animation(frames()))
+  let image = mount(app, ui::image_animation(2, 2, frames()))
   let _ = native(app)
   app.advance_time(0)
   app.advance_time(60)
@@ -138,15 +138,15 @@ test fn animated_image_throttles_cell_fallback_frames() Void!Str {
   let app = headless::new(4, 2)
   defer app.destroy()
   let quick = [
-    ui::ImageFrame{image: solid(10), delay: 20},
-    ui::ImageFrame{image: solid(20), delay: 20},
-    ui::ImageFrame{image: solid(30), delay: 20},
-    ui::ImageFrame{image: solid(40), delay: 20},
-    ui::ImageFrame{image: solid(50), delay: 20},
-    ui::ImageFrame{image: solid(60), delay: 20},
-    ui::ImageFrame{image: solid(70), delay: 20},
+    ui::ImageFrame{rgba: solid(10).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(20).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(30).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(40).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(50).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(60).rgba, delay: 20},
+    ui::ImageFrame{rgba: solid(70).rgba, delay: 20},
   ]
-  let image = mount(app, ui::image_animation(quick))
+  let image = mount(app, ui::image_animation(2, 2, quick))
   app.advance_time(0)
   app.advance_time(20)
   app.render()
@@ -158,20 +158,21 @@ test fn animated_image_throttles_cell_fallback_frames() Void!Str {
 
 test fn oversized_animation_uploads_each_frame_again() Void!Str {
   // Seventeen 4 MiB frames exceed the 64 MiB budget; sixteen fit.
-  let pixels = &mut List::new<ui::Color>()
-  mut index = 0
-  while index < 1024 * 1024 {
-    pixels.push(ui::rgb(0, 0, 0))
-    index =+ 1
+  let bytes = &mut List::new<Byte>()
+  while bytes.size() < 1024 * 1024 * 4 {
+    bytes.push(Byte::from(255))
   }
-  let large = ui::image_data(1024, 1024, pixels.*)
+  let large = bytes.*
   let fitting = &mut List::new<ui::ImageFrame>()
   while fitting.size() < 16 {
-    fitting.push(ui::ImageFrame{image: large, delay: 50})
+    fitting.push(ui::ImageFrame{rgba: large, delay: 50})
   }
-  try testing::assert(ui::image_animation_fits(ui::image_animation(fitting.*)), "Expected 64 MiB to fit")
-  fitting.push(ui::ImageFrame{image: large, delay: 50})
-  let value = ui::image_animation(fitting.*)
+  try testing::assert(
+    ui::image_animation_fits(ui::image_animation(1024, 1024, fitting.*)),
+    "Expected 64 MiB to fit",
+  )
+  fitting.push(ui::ImageFrame{rgba: large, delay: 50})
+  let value = ui::image_animation(1024, 1024, fitting.*)
   try testing::assert(not ui::image_animation_fits(value), "Expected 68 MiB to exceed the budget")
   let app = headless::new(4, 2)
   defer app.destroy()
@@ -182,7 +183,7 @@ test fn oversized_animation_uploads_each_frame_again() Void!Str {
 test fn replacing_or_destroying_an_animated_image_stops_playback() Void!Str {
   let app = headless::new(4, 2)
   defer app.destroy()
-  let image = mount(app, ui::image_animation(frames()))
+  let image = mount(app, ui::image_animation(2, 2, frames()))
   let before = native(app)
   image.set_source(solid(90))
   try testing::assert(
@@ -194,7 +195,7 @@ test fn replacing_or_destroying_an_animated_image_stops_playback() Void!Str {
     still.revision != before.revision and not still.retain and still.rgba.at(0).expect("red") == 90,
     "Expected a new still upload",
   )
-  image.set_animation(ui::image_animation(frames()))
+  image.set_animation(ui::image_animation(2, 2, frames()))
   try testing::assert(image.playing(), "Expected a new animation to play")
   try testing::assert(app.animations_active(), "Expected the Runtime clock to run")
   image.node_ref.destroy()
@@ -202,33 +203,85 @@ test fn replacing_or_destroying_an_animated_image_stops_playback() Void!Str {
 }
 
 test fn image_animation_validates_frames() Void!Str {
+  let pixel = solid(1).rgba
   try assert_panics(
     fn() {
-      let _ = ui::image_animation([])
+      let _ = ui::image_animation(2, 2, [])
     },
     "at least one frame",
   )
   try assert_panics(
     fn() {
-      let _ = ui::image_animation([ui::ImageFrame{image: solid(1), delay: 0}])
+      let _ = ui::image_animation(2, 2, [ui::ImageFrame{rgba: pixel, delay: 0}])
     },
     "positive",
   )
   try assert_panics(
     fn() {
-      let _ = ui::image_animation(frames(), loops: -1)
+      let _ = ui::image_animation(2, 2, frames(), loops: -1)
     },
     "non-negative",
   )
-  assert_panics(
+  try assert_panics(
     fn() {
+      let _ = ui::image_animation(1, 1, [ui::ImageFrame{rgba: pixel, delay: 10}])
+    },
+    "width * height * 4",
+  )
+  try assert_panics(
+    fn() {
+      let _ = ui::image_animation(0, 0, [ui::ImageFrame{rgba: [], delay: 10}])
+    },
+    "1-4096",
+  )
+  try assert_panics(
+    fn() {
+      let long = 9223372036854775807
       let _ = ui::image_animation(
-        [
-          ui::ImageFrame{image: solid(1), delay: 10},
-          ui::ImageFrame{image: ui::image_data(1, 1, [ui::rgb(0, 0, 0)]), delay: 10},
-        ],
+        2,
+        2,
+        [ui::ImageFrame{rgba: pixel, delay: long}, ui::ImageFrame{rgba: pixel, delay: long}],
       )
     },
-    "one size",
+    "at most a day",
+  )
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  assert_panics(
+    fn() {
+      let empty = ui::ImageAnimation{
+        width: 2,
+        height: 2,
+        frames: [],
+        loops: 0,
+        matte: ui::rgb(0, 0, 0),
+      }
+      let _ = ui::animated_image(app.context, empty)
+    },
+    "at least one frame",
+  )
+}
+
+test fn animated_image_cell_fallback_composites_frames_over_the_matte() Void!Str {
+  let app = headless::new(1, 1)
+  defer app.destroy()
+  let translucent = [Byte::from(255), Byte::from(0), Byte::from(0), Byte::from(128)]
+  let image = ui::animated_image(
+    app.context,
+    ui::image_animation(
+      1,
+      1,
+      [ui::ImageFrame{rgba: translucent, delay: 50}, ui::ImageFrame{rgba: translucent, delay: 50}],
+      matte: ui::rgb(0, 0, 200),
+    ),
+    styles: ui::style(width: ui::cells(1), height: ui::cells(1)),
+  )
+  app.root.add(image)
+  app.render()
+  let cell = app.frame().cell(0, 0).expect("image cell")
+  let top = cell.style.foreground.expect("top color")
+  testing::assert(
+    cell.grapheme == "▀" and top.red == 128 and top.green == 0 and top.blue == 100,
+    "Expected half-transparent red over the blue matte",
   )
 }

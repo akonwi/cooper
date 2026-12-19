@@ -236,17 +236,23 @@ private fn fitted(source: ImageData, bounds: geometry::Rect, cell_width: Int, ce
   }
 }
 
-// One frame of an animated image, shown for `delay` milliseconds.
+// One frame of an animated image: straight-alpha RGBA8 bytes in row-major
+// order, shown for `delay` milliseconds.
 struct ImageFrame {
-  image: ImageData,
+  rgba: [Byte],
   delay: Int,
 }
 
 // Frames of one size played in order `loops` times, or forever when `loops`
-// is 0. Applications decode and composite the frames; Cooper plays them.
+// is 0. Applications decode and composite the frames; Cooper plays them. Frames
+// keep only RGBA, 4 bytes a pixel; cell fallback composites the cells it draws
+// over `matte`.
 struct ImageAnimation {
+  width: Int,
+  height: Int,
   frames: [ImageFrame],
   loops: Int,
+  matte: color::Color,
 }
 
 // The most decoded pixel memory, in bytes, an animation's frames may occupy to
@@ -263,11 +269,18 @@ let throttled_frame_interval = 100
 // The longest one loop of an animation may last: a day, in milliseconds.
 let longest_loop = 24 * 60 * 60 * 1000
 
-// Frames played in order. Frames are not copied, so build each one's image
-// once, with image_data, image_rgba, or decode_image. Frames must share one
-// size and show for a positive delay, and one loop must last at most a day.
-fn animation(frames: [ImageFrame], loops: Int?) ImageAnimation {
-  let value = ImageAnimation{frames, loops: loops.or(0)}
+// Frames of `width` by `height` pixels played in order. Their bytes are not
+// copied, so don't change them afterwards. Each frame shows for a positive
+// delay, and one loop must last at most a day. Cell fallback composites over
+// matte (default black).
+fn animation(width: Int, height: Int, frames: [ImageFrame], matte: color::Color?, loops: Int?) ImageAnimation {
+  let value = ImageAnimation{
+    width,
+    height,
+    frames,
+    loops: loops.or(0),
+    matte: matte.or(color::rgb(0, 0, 0)),
+  }
   validate(value)
   value
 }
@@ -281,15 +294,14 @@ private fn validate(value: ImageAnimation) {
   if value.loops < 0 {
     panic("an image animation loop count must be non-negative")
   }
-  let first = value.frames.at(0).expect("first frame").image
+  if not valid_size(value.width, value.height) {
+    panic("an image animation requires 1-4096 pixel dimensions")
+  }
+  require_rgb(value.matte)
   mut total = 0
   for frame in value.frames {
-    let image = frame.image
-    if (not valid_size(image.width, image.height)) or image.rgba.size() != image.width * image.height * 4 or image.pixels.size() != image.width * image.height {
-      panic("image animation frames require 1-4096 pixel dimensions and width * height pixels")
-    }
-    if image.width != first.width or image.height != first.height {
-      panic("image animation frames must share one size")
+    if frame.rgba.size() != value.width * value.height * 4 {
+      panic("image animation frames require exactly width * height * 4 bytes")
     }
     if frame.delay <= 0 {
       panic("image animation frame delays must be positive")
@@ -303,8 +315,23 @@ private fn validate(value: ImageAnimation) {
 
 // Whether an animation's frames fit animation_budget and so stay uploaded.
 fn animation_fits(value: ImageAnimation) Bool {
-  let first = value.frames.at(0).expect("first frame").image
-  first.width * first.height * 4 <= animation_budget / value.frames.size()
+  value.width * value.height * 4 <= animation_budget / value.frames.size()
+}
+
+// The color cell fallback draws for pixel `index`: a still image's composited
+// pixel, or an animation frame's RGBA composited over matte.
+private fn cell_color(source: ImageData, index: Int, matte: color::Color) color::Color {
+  match source.pixels.at(index) {
+    pixel => pixel,
+    _ => {
+      let alpha = source.rgba.at(index * 4 + 3).expect("image alpha")
+      color::rgb(
+        flatten(source.rgba.at(index * 4).expect("image red"), alpha, matte.red),
+        flatten(source.rgba.at(index * 4 + 1).expect("image green"), alpha, matte.green),
+        flatten(source.rgba.at(index * 4 + 2).expect("image blue"), alpha, matte.blue),
+      )
+    },
+  }
 }
 
 // The frame showing `elapsed` milliseconds into one loop of the frames.
@@ -342,9 +369,11 @@ struct Image {
   ctx: &mut runtime::Runtime,
   source: ImageData?,
   revision: Int,
-  // An animation's frames, or none for a still image.
+  // An animation's frames, or none for a still image, and what its cell
+  // fallback composites them over.
   frames: [ImageFrame],
   loops: Int,
+  matte: color::Color,
   // The frame shown, and when it began showing on the animation's clock.
   frame: Int,
   shown_at: Int,
@@ -356,7 +385,18 @@ struct Image {
 }
 
 fn new(ctx: &mut runtime::Runtime, source: ImageData, styles: layout_style::Style?) &mut Image {
-  create(ctx, copy_data(source), [], 0, styles)
+  create(ctx, copy_data(source), [], 0, color::rgb(0, 0, 0), styles)
+}
+
+// The frame of an animation an Image shows: its RGBA without composited
+// pixels, which cell fallback computes as it paints.
+private fn frame_data(value: ImageAnimation, index: Int) ImageData {
+  ImageData{
+    width: value.width,
+    height: value.height,
+    pixels: [],
+    rgba: value.frames.at(index).expect("animation frame").rgba,
+  }
 }
 
 // An image playing an animation's frames on the Runtime's clock. It pauses
@@ -364,13 +404,7 @@ fn new(ctx: &mut runtime::Runtime, source: ImageData, styles: layout_style::Styl
 // plays at most every throttled_frame_interval unless its frames stay uploaded.
 fn animated(ctx: &mut runtime::Runtime, value: ImageAnimation, styles: layout_style::Style?) &mut Image {
   validate(value)
-  let control = create(
-    ctx,
-    value.frames.at(0).expect("first frame").image,
-    value.frames,
-    value.loops,
-    styles,
-  )
+  let control = create(ctx, frame_data(value, 0), value.frames, value.loops, value.matte, styles)
   control.start()
   control
 }
@@ -380,6 +414,7 @@ private fn create(
   source: ImageData,
   frames: [ImageFrame],
   loops: Int,
+  matte: color::Color,
   styles: layout_style::Style?,
 ) &mut Image {
   let retained = ctx.create_node(styles.or(layout_style::new()))
@@ -390,6 +425,7 @@ private fn create(
     revision: 1,
     frames,
     loops,
+    matte,
     frame: 0,
     shown_at: 0,
     timeline: Maybe::new<&mut motion::Timeline>(),
@@ -456,7 +492,7 @@ impl node::Renderable for Image {
           ctx.buffer.cell_pixel_height,
         )
         let visible = geometry::intersect(destination, ctx.clip)
-        let retain = (not self.finished) and self.frames.size() > 1 and animation_fits(ImageAnimation{frames: self.frames, loops: self.loops})
+        let retain = (not self.finished) and self.frames.size() > 1 and source.width * source.height * 4 <= animation_budget / self.frames.size()
         if ctx.buffer.native_images {
           self.painted.playback = match retain {
             true => Playback::retained,
@@ -485,12 +521,8 @@ impl node::Renderable for Image {
             mut x = visible.x
             while x < visible.x + visible.width {
               let column = (x - destination.x) * source.width / destination.width
-              let foreground = source.pixels.at(
-                top * source.width + column,
-              ).expect("image top pixel")
-              let background = source.pixels.at(
-                bottom * source.width + column,
-              ).expect("image bottom pixel")
+              let foreground = cell_color(source, top * source.width + column, self.matte)
+              let background = cell_color(source, bottom * source.width + column, self.matte)
               ctx.write_overlay(
                 x - ctx.bounds.x,
                 y - ctx.bounds.y,
@@ -528,8 +560,9 @@ impl Image {
     self.stop()
     self.frames = value.frames
     self.loops = value.loops
+    self.matte = value.matte
     self.frame = 0
-    self.source = Maybe::new<ImageData>(value.frames.at(0).expect("first frame").image)
+    self.source = Maybe::new<ImageData>(frame_data(value, 0))
     self.revision =+ 1
     self.start()
     self.node_ref.request_redraw()
@@ -593,8 +626,29 @@ impl Image {
     if next != self.frame {
       self.frame = next
       self.shown_at = played
-      self.source = Maybe::new<ImageData>(self.frames.at(next).expect("animation frame").image)
+      self.source = Maybe::new<ImageData>(
+        ImageData{
+          width: self.source_width(),
+          height: self.source_height(),
+          pixels: [],
+          rgba: self.frames.at(next).expect("animation frame").rgba,
+        },
+      )
       self.node_ref.request_redraw()
+    }
+  }
+
+  private fn source_width() Int {
+    match self.source {
+      source => source.width,
+      _ => 0,
+    }
+  }
+
+  private fn source_height() Int {
+    match self.source {
+      source => source.height,
+      _ => 0,
     }
   }
 

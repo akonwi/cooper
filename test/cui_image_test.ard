@@ -117,7 +117,7 @@ impl cui::Component for AnimatedHost {
   fn mut render() cui::View {
     let styles = ui::style(width: ui::cells(2), height: ui::cells(1))
     if self.props.model.animated {
-      cui::animated_image(
+      cui::image(
         ui::image_animation(
           2,
           2,

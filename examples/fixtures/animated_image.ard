@@ -49,7 +49,7 @@ fn main() {
       styles: ui::style(height: ui::cells(1), flex_shrink: 0.0),
     ),
   )
-  let image = ui::animated_image(
+  let image = ui::image(
     app.context,
     ui::image_animation(32, 16, frames(), loops: loops),
     styles: ui::style(width: ui::cells(32), height: ui::cells(8), flex_shrink: 0.0),

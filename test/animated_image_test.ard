@@ -23,7 +23,7 @@ private fn frames() [ui::ImageFrame] {
 }
 
 private fn mount(app: headless::TestApp, value: ui::ImageAnimation) &mut ui::Image {
-  let image = ui::animated_image(
+  let image = ui::image(
     app.context,
     value,
     styles: ui::style(width: ui::cells(4), height: ui::cells(2)),
@@ -187,15 +187,15 @@ test fn replacing_or_destroying_an_animated_image_stops_playback() Void!Str {
   let before = native(app)
   image.set_source(solid(90))
   try testing::assert(
-    not image.playing() and image.frame_index() == 0,
+    (not image.playing()) and image.frame_index() == 0,
     "Expected a still source to stop playback",
   )
   let still = native(app)
   try testing::assert(
-    still.revision != before.revision and not still.retain and still.rgba.at(0).expect("red") == 90,
+    still.revision != before.revision and (not still.retain) and still.rgba.at(0).expect("red") == 90,
     "Expected a new still upload",
   )
-  image.set_animation(ui::image_animation(2, 2, frames()))
+  image.set_source(ui::image_animation(2, 2, frames()))
   try testing::assert(image.playing(), "Expected a new animation to play")
   try testing::assert(app.animations_active(), "Expected the Runtime clock to run")
   image.node_ref.destroy()
@@ -255,8 +255,9 @@ test fn image_animation_validates_frames() Void!Str {
         frames: [],
         loops: 0,
         matte: ui::rgb(0, 0, 0),
+        decoded: Maybe::new<ui::GifIndex>(),
       }
-      let _ = ui::animated_image(app.context, empty)
+      let _ = ui::image(app.context, empty)
     },
     "at least one frame",
   )
@@ -266,7 +267,7 @@ test fn animated_image_cell_fallback_composites_frames_over_the_matte() Void!Str
   let app = headless::new(1, 1)
   defer app.destroy()
   let translucent = [Byte::from(255), Byte::from(0), Byte::from(0), Byte::from(128)]
-  let image = ui::animated_image(
+  let image = ui::image(
     app.context,
     ui::image_animation(
       1,

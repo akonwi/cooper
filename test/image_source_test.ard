@@ -1,0 +1,280 @@
+use ard/testing
+
+use go:bytes
+use cooper/core/paint
+use cooper/cui
+use cooper/cui/renderer
+use cooper/testing as headless
+use cooper/ui
+use go:image
+use go:image/color
+use go:image/gif as encoder
+use go:image/png
+use go:os
+use go:path/filepath
+use go:time
+
+// Red and green.
+fn palette() color::Palette {
+  [
+    color::NRGBA{R: Byte::from(255), A: Byte::from(255)},
+    color::NRGBA{G: Byte::from(255), A: Byte::from(255)},
+  ]
+}
+
+// A width by height GIF of frames that alternate red and green, each shown
+// for 100ms, played forever.
+fn encode_gif(width: Int, height: Int, count: Int) [Byte]!Str {
+  let frames = &mut List::new<&mut image::Paletted>()
+  let delays = &mut List::new<Int>()
+  while frames.size() < count {
+    let frame = image::NewPaletted(image::Rect(0, 0, width, height), palette())
+    if frames.size() % 2 == 1 {
+      for index in 0..width * height - 1 {
+        frame.Pix.set(index, Byte::from(1))
+      }
+    }
+    frames.push(frame)
+    delays.push(10)
+  }
+  let encoded = &mut bytes::Buffer{}
+  try encoder::EncodeAll(encoded, &mut encoder::GIF{Image: frames.*, Delay: delays.*}) -> failure {
+    Result::err("{failure}")
+  }
+  Result::ok(encoded.Bytes())
+}
+
+fn encode_png(width: Int, height: Int) [Byte]!Str {
+  let source = image::NewNRGBA(image::Rect(0, 0, width, height))
+  for y in 0..height - 1 {
+    for x in 0..width - 1 {
+      source.Set(x, y, color::NRGBA{B: Byte::from(255), A: Byte::from(255)})
+    }
+  }
+  let encoded = &mut bytes::Buffer{}
+  try png::Encode(encoded, source) -> failure { Result::err("{failure}") }
+  Result::ok(encoded.Bytes())
+}
+
+// Flushes until done holds, while a background load finishes.
+fn settle(app: headless::TestApp, done: fn() Bool) Void!Str {
+  mut attempts = 0
+  app.flush()
+  while attempts < 200 and not done() {
+    time::Sleep(time::Millisecond * 5)
+    app.flush()
+    attempts =+ 1
+  }
+  app.render()
+  testing::assert(done(), "the image never loaded")
+}
+
+// The cell's top half color, as "red green blue".
+fn top(app: headless::TestApp, x: Int, y: Int) Str {
+  match app.frame().cell(x, y) {
+    cell => {
+      match cell.style.foreground {
+        shade => "{shade.red} {shade.green} {shade.blue}",
+        _ => "none",
+      }
+    },
+    _ => "none",
+  }
+}
+
+test fn encoded_gifs_load_in_the_background_and_play() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = ui::image(
+    app.context,
+    ui::encoded_image(try encode_gif(4, 4, 2)),
+    styles: ui::style(width: ui::cells(4), height: ui::cells(2)),
+  )
+  app.root.add(image)
+  app.render()
+  try testing::assert(top(app, 0, 0) == "none", "nothing paints while it loads")
+  try settle(app, fn() Bool {
+    top(app, 0, 0) == "255 0 0"
+  })
+  try testing::assert(image.playing(), "a GIF of two frames plays")
+  app.advance_time(0)
+  app.advance_time(100)
+  app.render()
+  testing::assert(
+    top(app, 0, 0) == "0 255 0",
+    "the second frame shows after 100ms: {top(app, 0, 0)}",
+  )
+}
+
+test fn paths_load_stills_and_play_false_holds_a_gif_on_its_first_frame() Void!Str {
+  let directory = try os::MkdirTemp("", "cooper-image") -> failure { Result::err("{failure}") }
+  defer {
+    let _ = os::RemoveAll(directory)
+  }
+  let still = filepath::Join(directory, "still.png")
+  let clip = filepath::Join(directory, "clip.gif")
+  try os::WriteFile(still, try encode_png(4, 4), 420) -> failure { Result::err("{failure}") }
+  try os::WriteFile(clip, try encode_gif(4, 4, 2), 420) -> failure { Result::err("{failure}") }
+  let app = headless::new(8, 2)
+  defer app.destroy()
+  let styles = ui::style(width: ui::cells(4), height: ui::cells(2))
+  let row = ui::box(app.context, styles: ui::style(flex_direction: ui::FlexDirection::row))
+  let picture = ui::image(app.context, still, styles: styles)
+  let held = ui::image(app.context, clip, styles: styles, play: false)
+  row.add(picture)
+  row.add(held)
+  app.root.add(row)
+  try settle(app, fn() Bool {
+    top(app, 0, 0) != "none" and top(app, 4, 0) != "none"
+  })
+  try testing::assert(top(app, 0, 0) == "0 0 255", "the PNG shows still: {top(app, 0, 0)}")
+  try testing::assert(not held.playing(), "play: false holds the GIF")
+  app.advance_time(0)
+  app.advance_time(500)
+  app.render()
+  testing::assert(top(app, 4, 0) == "255 0 0", "its first frame stays: {top(app, 4, 0)}")
+}
+
+test fn images_without_a_size_take_their_natural_size_within_their_limits() Void!Str {
+  let app = headless::new(40, 20)
+  defer app.destroy()
+  // Before a terminal reports its cells, a cell is 8x16 pixels: a 64x64
+  // picture spans 8 columns by 4 rows.
+  let natural = ui::image(app.context, ui::encoded_image(try encode_gif(64, 64, 2)))
+  let capped = ui::image(app.context, ui::encoded_image(try encode_png(64, 64)), width: 4)
+  // Flex rows stretch their items' height, so align them to the start.
+  let row = ui::box(
+    app.context,
+    styles: ui::style(flex_direction: ui::FlexDirection::row, align_items: ui::Align::start),
+  )
+  row.add(natural)
+  row.add(capped)
+  app.root.add(row)
+  try settle(app, fn() Bool {
+    natural.layout().screen.width > 0 and capped.layout().screen.width > 0
+  })
+  let size = natural.layout().screen
+  try testing::assert(size.width == 8 and size.height == 4, "natural size {size.width}x{size.height}")
+  let small = capped.layout().screen
+  testing::assert(
+    small.width == 4 and small.height == 2,
+    "capped at 4 columns, keeping its shape: {small.width}x{small.height}",
+  )
+}
+
+test fn unreadable_files_report_errors_and_replaced_loads_are_dropped() Void!Str {
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let errors = &mut List::new<Str>()
+  let missing = ui::image(
+    app.context,
+    "/nonexistent/cooper.gif",
+    styles: ui::style(width: ui::cells(2), height: ui::cells(2)),
+    on_error: fn(message: Str) {
+      errors.push(message)
+    },
+  )
+  let garbage = ui::image(
+    app.context,
+    ui::encoded_image("not an image".bytes()),
+    styles: ui::style(width: ui::cells(2), height: ui::cells(2)),
+    on_error: fn(message: Str) {
+      errors.push(message)
+    },
+  )
+  app.root.add(missing)
+  app.root.add(garbage)
+  try settle(app, fn() Bool {
+    errors.size() == 2
+  })
+  try testing::assert(top(app, 0, 0) == "none", "a file that failed paints nothing")
+  // A source replaced while it loads never shows.
+  let replaced = ui::image(
+    app.context,
+    ui::encoded_image(try encode_gif(4, 4, 2)),
+    styles: ui::style(width: ui::cells(2), height: ui::cells(2)),
+  )
+  app.root.add(replaced)
+  replaced.set_source(ui::image_data(1, 1, [ui::rgb(0, 0, 9)]))
+  time::Sleep(time::Millisecond * 50)
+  app.flush()
+  app.render()
+  testing::assert(
+    (not replaced.playing()) and replaced.frame_index() == 0,
+    "the earlier GIF's load is dropped",
+  )
+}
+
+test fn native_paint_of_a_large_gif_resends_frames() Void!Str {
+  // 17 frames of 1024x1024 exceed the 64 MiB a GIF's frames may keep
+  // uploaded, yet it plays, decoding frames as they show.
+  let value = try ui::decode_animation(try encode_gif(1024, 1024, 17))
+  try testing::assert(
+    ui::image_frame_count(value) == 17 and not ui::image_animation_fits(value),
+    "17 frames past the budget",
+  )
+  let app = headless::new(4, 2)
+  defer app.destroy()
+  let image = ui::image(
+    app.context,
+    value,
+    styles: ui::style(width: ui::cells(4), height: ui::cells(2)),
+  )
+  app.root.add(image)
+  app.render()
+  let buffer = paint::new_buffer(4, 2)
+  buffer.enable_images(10, 20)
+  app.root.node_ref.paint(buffer)
+  let placement = buffer.images.at(0).expect("native image")
+  testing::assert(
+    (not placement.retain) and placement.width == 1024 and placement.rgba.size() == 1024 * 1024 * 4,
+    "frames are resent at the GIF's size",
+  )
+}
+
+struct Model {
+  path: Str,
+  errors: [Str],
+}
+
+struct Props {
+  model: &mut Model,
+}
+
+struct Host {
+  props: &mut Props,
+}
+
+fn host(props: &mut Props) &mut Host {
+  &mut Host{props}
+}
+
+impl cui::Component for Host {
+  fn mut render() cui::View {
+    cui::image(
+      self.props.model.path,
+      styles: ui::style(width: ui::cells(2), height: ui::cells(1)),
+      on_error: fn(message: Str, context: cui::Context) {
+        self.props.model.errors.push(message)
+      },
+    )
+  }
+}
+
+test fn declarative_images_from_paths_report_errors_with_their_context() Void!Str {
+  let app = headless::new(2, 1)
+  defer app.destroy()
+  let model = &mut Model{path: "/nonexistent/one.gif", errors: []}
+  let mounted = renderer::mount(app.context, app.root, cui::child(host, Props{model}))
+  defer mounted.destroy()
+  try settle(app, fn() Bool {
+    model.errors.size() == 1
+  })
+  mounted.update(fn() {
+    model.path = "/nonexistent/two.gif"
+  })
+  try settle(app, fn() Bool {
+    model.errors.size() == 2
+  })
+  testing::assert(model.errors.size() == 2, "a new path, its identity, loads again")
+}

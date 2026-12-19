@@ -92,8 +92,8 @@ arguments; optional styling and input options are covered below.
 | `ui::tab_select(ctx, options, ...)` | Returns a Select presented as tabs. `selected_index` is a zero-based committed choice; `highlighted_index` tracks navigation. |
 | `ui::scroll_box(ctx, styles: ...)` | Returns a ScrollBox. Give it a bounded viewport; `scroll_by(delta)` moves vertically by terminal rows and returns whether the position changed. `scroll_by_x(delta)` scrolls horizontally. |
 | `ui::divider(ctx, styles: ...)` | Returns a divider that takes one layout row by default. |
-| `ui::image(ctx, source, styles: ...)` | Takes `ui::ImageData`; use `ui::decode_image(bytes)` to turn encoded image bytes into `ImageData!Str`. Use `set_source` to replace it. |
-| `ui::animated_image(ctx, animation, styles: ...)` | Returns an Image that plays `ui::image_animation(width, height, frames, matte: ..., loops: ...)`: `ui::ImageFrame{rgba, delay}` values of straight-alpha RGBA8 bytes, shown for `delay` milliseconds. Frames keep only their bytes, uncopied; cell fallback composites over `matte`. `loops` defaults to 0, forever. Playback runs on the Runtime clock, pauses while the terminal loses focus, and stops on the last frame after its loops. Frames upload to the terminal once and then switch by placement while they fit 64 MiB of RGBA (`ui::image_animation_fits`); larger animations and the cell fallback show a new frame at most every 100 ms. `set_animation` restarts it with new frames; `set_source` replaces it with a still image. |
+| `ui::image(ctx, source, styles: ..., play: ..., matte: ..., width: ..., height: ..., on_error: ...)` | Shows a `ui::ImageSource`: a file path (`Str`), a file's bytes (`ui::encoded_image(bytes)`), decoded pixels (`ui::ImageData`), or a `ui::ImageAnimation`. Paths and bytes are read and decoded in the background; nothing paints until they load, and `on_error` reports one that can't be read or decoded. PNG, JPEG, and WebP show still; a GIF of more than one frame plays unless `play` is false, which holds its first frame. Without a size from `styles`, an image takes its natural size, its pixels in terminal cells, shrunk to fit the space it has and at most `width` by `height` cells. Cell fallback composites translucent pixels over `matte` (default black). `set_source` replaces what it shows. |
+| Animations | `ui::decode_animation(bytes, matte: ...)` reads a GIF's size, frame count (`ui::image_frame_count`), delays, and play count from its block headers without decoding frames; `ui::image_animation(width, height, frames, matte: ..., loops: ...)` plays an application's own `ui::ImageFrame{rgba, delay}` frames. GIF frames are decoded as they play, so memory holds one picture whatever the GIF's length; delays of 10 ms or less show for 100 ms, as browsers time GIFs. Playback runs on the Runtime clock, pauses while the terminal loses focus, and stops on the last frame after its loops (`loops` 0 plays forever). Frames upload to the terminal once and then switch by placement while they fit 64 MiB of RGBA (`ui::image_animation_fits`); larger animations and the cell fallback show a new frame at most every 100 ms. Use `ui::decode_image(bytes)` for a still image's pixels. |
 
 ### Input and focus
 
@@ -145,8 +145,10 @@ component supplies `fn mut render() cui::View`. Store the supplied props
 reference to receive new values; keep editable state in your own fields.
 
 Use `cui::input`, `cui::text_area`, `cui::text`, `cui::box`,
-`cui::scroll_box`, `cui::image`, and `cui::animated_image` to describe
-controls. Images replace their pixels only when their source identity changes. Their event handlers receive a
+`cui::scroll_box`, and `cui::image` to describe controls. `cui::image` takes
+the same sources and options as `ui::image`; it replaces what it shows only
+when its `source_id` changes, which defaults to a path's and is required for
+bytes, pixels, and animations. Their event handlers receive a
 `cui::Context` as the final argument. For a large collection, pass items,
 `item_key`, and `render_item` to [`cui::virtual_list`](./declarative.md#virtual-lists).
 

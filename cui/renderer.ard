@@ -732,10 +732,15 @@ impl State {
       },
       view::Kind::divider => ui::divider(self.runtime),
       view::Kind::image => {
-        match description.animation {
-          animation => ui::animated_image(self.runtime, animation, styles: description.styles),
-          _ => ui::image(self.runtime, description.image.expect("image source"), styles: description.styles),
-        }
+        ui::image(
+          self.runtime,
+          description.image.expect("image source"),
+          styles: description.styles,
+          play: description.image_play,
+          matte: description.image_matte,
+          width: description.image_width,
+          height: description.image_height,
+        )
       },
       view::Kind::scroll => ui::scroll_box(self.runtime),
       _ => ui::box(self.runtime),
@@ -779,6 +784,23 @@ impl State {
     }
     mounted.key_layer = Maybe::new(layer)
     mounted.remove_key_layer = keymap::register(self.runtime, layer)
+    if description.kind == view::Kind::image {
+      image(
+        control,
+      ).set_on_error(
+        Maybe::new(fn(message: Str) {
+          if self.active and live(mounted) {
+            match mounted.description.on_image_error {
+              handler => {
+                handler(message, mounted.context)
+                self.invalidate()
+              },
+              _ => (),
+            }
+          }
+        }),
+      )
+    }
     if description.kind == view::Kind::input {
       let field = input(control)
       let _ = field.on_input(fn(value: Str) {
@@ -948,11 +970,14 @@ impl State {
       view::Kind::image => {
         let control = image(mounted.control)
         control.set_style(description.styles)
+        control.set_play(description.image_play)
+        match description.image_matte {
+          matte => control.set_matte(matte),
+          _ => (),
+        }
+        control.set_max_size(description.image_width, description.image_height)
         if previous.value != description.value {
-          match description.animation {
-            animation => control.set_animation(animation),
-            _ => control.set_source(description.image.expect("image source")),
-          }
+          control.set_source(description.image.expect("image source"))
         }
       },
       view::Kind::scroll => {

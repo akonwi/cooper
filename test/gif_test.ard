@@ -1,0 +1,130 @@
+use ard/testing
+
+use go:bytes
+use cooper/ui/gif
+use go:image
+use go:image/color
+use go:image/gif as encoder
+
+// Black, white, and transparent.
+fn palette() color::Palette {
+  [
+    color::NRGBA{A: Byte::from(255)},
+    color::NRGBA{
+      R: Byte::from(255),
+      G: Byte::from(255),
+      B: Byte::from(255),
+      A: Byte::from(255),
+    },
+    color::NRGBA{},
+  ]
+}
+
+// A GIF of 4x4 frames, each a 2x2 white square at (x, 0); the first frame
+// also paints the rest black. Frames show for delay hundredths of a second;
+// the first is kept and later ones are disposed as disposal says.
+fn encode(xs: [Int], delay: Int, disposal: Int, loop_count: Int) [Byte]!Str {
+  let frames = &mut List::new<&mut image::Paletted>()
+  let delays = &mut List::new<Int>()
+  let disposals = &mut List::new<Byte>()
+  for x, index in xs {
+    let frame = match index == 0 {
+      true => image::NewPaletted(image::Rect(0, 0, 4, 4), palette()),
+      false => image::NewPaletted(image::Rect(x, 0, x + 2, 2), palette()),
+    }
+    frame.SetColorIndex(x, 0, Byte::from(1))
+    frame.SetColorIndex(x + 1, 0, Byte::from(1))
+    frame.SetColorIndex(x, 1, Byte::from(1))
+    frame.SetColorIndex(x + 1, 1, Byte::from(1))
+    frames.push(frame)
+    delays.push(delay)
+    disposals.push(
+      match index == 0 {
+        true => Byte::from(1),
+        false => Byte::fit(disposal),
+      },
+    )
+  }
+  let encoded = &mut bytes::Buffer{}
+  try encoder::EncodeAll(
+    encoded,
+    &mut encoder::GIF{
+      Image: frames.*,
+      Delay: delays.*,
+      Disposal: disposals.*,
+      LoopCount: loop_count,
+    },
+  ) -> failure {
+    Result::err("{failure}")
+  }
+  Result::ok(encoded.Bytes())
+}
+
+// Whether a 4-wide picture's pixel at (x, y) is white.
+fn white(rgba: [Byte], x: Int, y: Int) Bool {
+  rgba.at((y * 4 + x) * 4).or(Byte::from(0)) == Byte::from(255)
+}
+
+fn alpha(rgba: [Byte], x: Int, y: Int) Int {
+  Int::from(rgba.at((y * 4 + x) * 4 + 3).or(Byte::from(255)))
+}
+
+test fn index_reads_frames_delays_and_plays_from_block_headers() Void!Str {
+  let timed = try gif::index(try encode([0, 2, 1], 7, 0, 0))
+  try testing::assert(
+    timed.width == 4 and timed.height == 4 and timed.frames.size() == 3,
+    "expected three 4x4 frames",
+  )
+  try testing::assert(timed.frames.at(1).expect("frame").delay == 70, "expected 7 hundredths as 70ms")
+  try testing::assert(timed.plays == 0, "expected loop count 0 to play forever")
+  let quick = try gif::index(try encode([0, 2], 1, 0, -1))
+  try testing::assert(quick.frames.at(0).expect("frame").delay == 100, "expected 10ms or less as 100ms")
+  try testing::assert(quick.plays == 1, "expected a GIF without repeats to play once")
+  let twice = try gif::index(try encode([0, 2], 5, 0, 1))
+  try testing::assert(twice.plays == 2, "expected one repeat to play twice")
+  try testing::assert(not gif::is_gif("\\u{89}PNG".bytes()), "expected a PNG not to be a GIF")
+  testing::assert(gif::index("GIF89a".bytes()).is_err(), "expected a bare header to be invalid")
+}
+
+test fn index_ends_a_gif_cut_short_with_its_last_whole_frame() Void!Str {
+  let whole = try encode([0, 2, 1], 5, 0, 0)
+  let cut = &mut List::new<Byte>()
+  for value in whole {
+    if cut.size() < whole.size() - 8 {
+      cut.push(value)
+    }
+  }
+  let index = try gif::index(cut.*)
+  try testing::assert(
+    index.frames.size() == 2,
+    "expected the two whole frames, got {index.frames.size()}",
+  )
+  let rgba = gif::player(index).frame(1)
+  testing::assert(white(rgba, 2, 0), "expected the cut GIF's frames to decode")
+}
+
+test fn player_composites_frames_as_their_disposal_leaves_them() Void!Str {
+  // Disposal 1 keeps each square: the picture accumulates.
+  let kept = gif::player(try gif::index(try encode([0, 2], 5, 1, 0))).frame(1)
+  try testing::assert(white(kept, 0, 0) and white(kept, 2, 0), "expected the first square kept")
+  // Disposal 2 clears a square to transparency before the next frame draws.
+  let cleared = gif::player(try gif::index(try encode([0, 2, 1], 5, 2, 0))).frame(2)
+  try testing::assert(
+    white(cleared, 1, 0) and not white(cleared, 3, 0),
+    "expected the second square cleared",
+  )
+  try testing::assert(alpha(cleared, 3, 1) == 0, "expected cleared pixels to be transparent")
+  // Disposal 3 restores what a frame's square held before it.
+  let restored = gif::player(try gif::index(try encode([0, 2, 1], 5, 3, 0))).frame(2)
+  testing::assert(
+    white(restored, 0, 0) and white(restored, 1, 0) and (not white(restored, 3, 0)) and alpha(restored, 3, 0) == 255,
+    "expected the second square restored to black",
+  )
+}
+
+test fn player_starts_over_for_an_earlier_frame() Void!Str {
+  let player = gif::player(try gif::index(try encode([0, 2], 5, 1, 0)))
+  try testing::assert(white(player.frame(1), 2, 0), "expected the second frame")
+  let first = player.frame(0)
+  testing::assert(white(first, 0, 0) and not white(first, 2, 0), "expected the first frame again")
+}

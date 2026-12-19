@@ -1,3 +1,5 @@
+use ard/async
+
 use go:bytes
 use cooper/animation as motion
 use cooper/core/event_delivery
@@ -8,11 +10,14 @@ use cooper/runtime
 use cooper/ui/box
 use cooper/ui/color
 use cooper/ui/geometry
+use cooper/ui/gif
 use cooper/ui/style as layout_style
 use go:image as decoded_image
 use go:image/color as decoded_color
+use go:image/gif as gif_decoder
 use go:image/jpeg
 use go:image/png
+use go:os
 use go:webp
 
 // Original straight-alpha RGBA8 plus matte-composited RGB for cell fallback.
@@ -106,8 +111,9 @@ fn rgba(width: Int, height: Int, bytes: [Byte], matte: color::Color?) ImageData 
   }
 }
 
-// Decode synchronously; callers own file/network acquisition and dispatch.
-// Native output preserves alpha; only cell fallback uses matte (default black).
+// Decode synchronously; callers own file/network acquisition and dispatch. A
+// GIF decodes to its first frame. Native output preserves alpha; only cell
+// fallback uses matte (default black).
 fn decode(encoded: [Byte], matte: color::Color?) ImageData!Str {
   let background = matte.or(color::rgb(0, 0, 0))
   require_rgb(background)
@@ -151,7 +157,21 @@ fn decode(encoded: [Byte], matte: color::Color?) ImageData!Str {
                   }
                 }
               },
-              err(_) => Result::err("expected a PNG, JPEG, or WebP image"),
+              err(_) => {
+                match gif_decoder::DecodeConfig(bytes::NewReader(encoded)) {
+                  ok(config) => {
+                    if not valid_size(config.Width, config.Height) {
+                      Result::err("image dimensions must be between 1 and 4096 pixels")
+                    } else {
+                      match gif_decoder::Decode(bytes::NewReader(encoded)) {
+                        ok(value) => Result::ok(snapshot(value, background)),
+                        err(_) => Result::err("invalid GIF image"),
+                      }
+                    }
+                  },
+                  err(_) => Result::err("expected a PNG, JPEG, WebP, or GIF image"),
+                }
+              },
             }
           },
         }
@@ -244,15 +264,32 @@ struct ImageFrame {
 }
 
 // Frames of one size played in order `loops` times, or forever when `loops`
-// is 0. Applications decode and composite the frames; Cooper plays them. Frames
-// keep only RGBA, 4 bytes a pixel; cell fallback composites the cells it draws
-// over `matte`.
+// is 0. An application's own frames are `frames`, keeping only RGBA; a GIF's
+// are decoded as they play from `decoded`, and `frames` is empty. Cell
+// fallback composites the cells it draws over `matte`.
 struct ImageAnimation {
   width: Int,
   height: Int,
   frames: [ImageFrame],
   loops: Int,
   matte: color::Color,
+  decoded: gif::Index?,
+}
+
+// An image file's encoded bytes, which an Image decodes in the background: a
+// GIF plays, and PNG, JPEG, and WebP show still.
+struct EncodedImage {
+  bytes: [Byte],
+}
+
+// What an Image shows: a file's path, a file's encoded bytes, decoded pixels,
+// or an animation.
+type ImageSource = Str | EncodedImage | ImageData | ImageAnimation
+
+// An image file's bytes, as an ImageSource. They are not copied, so don't
+// change them afterwards.
+fn encoded(bytes: [Byte]) EncodedImage {
+  EncodedImage{bytes}
 }
 
 // The most decoded pixel memory, in bytes, an animation's frames may occupy to
@@ -269,6 +306,9 @@ let throttled_frame_interval = 100
 // The longest one loop of an animation may last: a day, in milliseconds.
 let longest_loop = 24 * 60 * 60 * 1000
 
+// The largest image file an Image reads, as decode accepts.
+let largest_file = 64 * 1024 * 1024
+
 // Frames of `width` by `height` pixels played in order. Their bytes are not
 // copied, so don't change them afterwards. Each frame shows for a positive
 // delay, and one loop must last at most a day. Cell fallback composites over
@@ -280,15 +320,70 @@ fn animation(width: Int, height: Int, frames: [ImageFrame], matte: color::Color?
     frames,
     loops: loops.or(0),
     matte: matte.or(color::rgb(0, 0, 0)),
+    decoded: Maybe::new<gif::Index>(),
   }
   validate(value)
   value
 }
 
-// Panics unless `value` is an animation `animation` would build, since
-// applications may also write ImageAnimation and ImageData literals.
+// Reads a GIF's frame count, delays, play count, and size from its block
+// headers, without decoding frames; an Image decodes each as it plays. Cell
+// fallback composites over matte (default black).
+fn decode_animation(encoded: [Byte], matte: color::Color?) ImageAnimation!Str {
+  if encoded.size() > largest_file {
+    Result::err("encoded image exceeds 64 MiB")
+  } else {
+    let index = try gif::index(encoded)
+    let value = ImageAnimation{
+      width: index.width,
+      height: index.height,
+      frames: [],
+      loops: index.plays,
+      matte: matte.or(color::rgb(0, 0, 0)),
+      decoded: Maybe::new(index),
+    }
+    mut total = 0
+    for delay in delays(value) {
+      total =+ delay
+    }
+    match total > longest_loop {
+      true => Result::err("an image animation loop must last at most a day"),
+      false => Result::ok(value),
+    }
+  }
+}
+
+// How many frames an animation has.
+fn frame_count(value: ImageAnimation) Int {
+  match value.decoded {
+    index => index.frames.size(),
+    _ => value.frames.size(),
+  }
+}
+
+// How long each of an animation's frames shows, in milliseconds.
+private fn delays(value: ImageAnimation) [Int] {
+  let result = &mut List::new<Int>()
+  match value.decoded {
+    index => {
+      for frame in index.frames {
+        result.push(frame.delay)
+      }
+    },
+    _ => {
+      for frame in value.frames {
+        result.push(frame.delay)
+      }
+    },
+  }
+  result.*
+}
+
+// Panics unless `value` is an animation `animation` or `decode_animation`
+// would build, since applications may also write ImageAnimation and ImageData
+// literals.
 private fn validate(value: ImageAnimation) {
-  if value.frames.size() == 0 {
+  if frame_count(value) == 0 {
     panic("an image animation requires at least one frame")
   }
   if value.loops < 0 {
@@ -298,24 +393,35 @@ private fn validate(value: ImageAnimation) {
     panic("an image animation requires 1-4096 pixel dimensions")
   }
   require_rgb(value.matte)
+  match value.decoded {
+    index => {
+      if index.width != value.width or index.height != value.height {
+        panic("a decoded image animation must keep its GIF's size")
+      }
+    },
+    _ => {
+      for frame in value.frames {
+        if frame.rgba.size() != value.width * value.height * 4 {
+          panic("image animation frames require exactly width * height * 4 bytes")
+        }
+      }
+    },
+  }
   mut total = 0
-  for frame in value.frames {
-    if frame.rgba.size() != value.width * value.height * 4 {
-      panic("image animation frames require exactly width * height * 4 bytes")
-    }
-    if frame.delay <= 0 {
+  for delay in delays(value) {
+    if delay <= 0 {
       panic("image animation frame delays must be positive")
     }
-    if frame.delay > longest_loop - total {
+    if delay > longest_loop - total {
       panic("an image animation loop must last at most a day")
     }
-    total =+ frame.delay
+    total =+ delay
   }
 }
 
 // Whether an animation's frames fit animation_budget and so stay uploaded.
 fn animation_fits(value: ImageAnimation) Bool {
-  value.width * value.height * 4 <= animation_budget / value.frames.size()
+  value.width * value.height * 4 <= animation_budget / frame_count(value)
 }
 
 // The color cell fallback draws for pixel `index`: a still image's composited
@@ -334,17 +440,17 @@ private fn cell_color(source: ImageData, index: Int, matte: color::Color) color:
   }
 }
 
-// The frame showing `elapsed` milliseconds into one loop of the frames.
-private fn frame_at(frames: [ImageFrame], elapsed: Int) Int {
+// The frame showing `elapsed` milliseconds into one loop.
+private fn frame_at(delays: [Int], elapsed: Int) Int {
   mut start = 0
-  mut found = frames.size() - 1
+  mut found = delays.size() - 1
   mut searching = true
-  for frame, index in frames {
-    if searching and elapsed < start + frame.delay {
+  for delay, index in delays {
+    if searching and elapsed < start + delay {
       found = index
       searching = false
     }
-    start =+ frame.delay
+    start =+ delay
   }
   found
 }
@@ -360,78 +466,97 @@ enum Playback {
   cells,
 }
 
+// What paint learns, which it cannot write to the control itself: how the
+// image painted, and the terminal cell's size in pixels, which natural size
+// is measured in.
 struct Painted {
   playback: Playback,
+  cell_width: Int,
+  cell_height: Int,
 }
+
+// The cell size natural size assumes before a terminal reports one.
+let assumed_cell_width = 8
+let assumed_cell_height = 16
 
 struct Image {
   node_ref: &mut node::Node,
   ctx: &mut runtime::Runtime,
+  // The picture shown: a still image, or an animation's current frame.
   source: ImageData?,
   revision: Int,
-  // An animation's frames, or none for a still image, and what its cell
-  // fallback composites them over.
-  frames: [ImageFrame],
-  loops: Int,
+  // The animation playing, and the player decoding a GIF's frames.
+  animation: ImageAnimation?,
+  player: (&mut gif::Player)?,
+  delays: [Int],
+  // What cell fallback composites translucent pixels over.
   matte: color::Color,
+  // Whether an animation plays; otherwise it shows its first frame.
+  play: Bool,
+  // Reports a path or bytes that can't be read or decoded.
+  on_error: fn(Str)?,
+  // The most cells natural size spans.
+  max_width: Int?,
+  max_height: Int?,
+  // Counts sources, so a background load for a replaced one is dropped.
+  generation: Int,
   // The frame shown, and when it began showing on the animation's clock.
   frame: Int,
   shown_at: Int,
   timeline: (&mut motion::Timeline)?,
   finished: Bool,
   focused: Bool,
-  // How the image last painted; paint cannot write the control itself.
   painted: &mut Painted,
 }
 
-fn new(ctx: &mut runtime::Runtime, source: ImageData, styles: layout_style::Style?) &mut Image {
-  create(ctx, copy_data(source), [], 0, color::rgb(0, 0, 0), styles)
-}
-
-// The frame of an animation an Image shows: its RGBA without composited
-// pixels, which cell fallback computes as it paints.
-private fn frame_data(value: ImageAnimation, index: Int) ImageData {
-  ImageData{
-    width: value.width,
-    height: value.height,
-    pixels: [],
-    rgba: value.frames.at(index).expect("animation frame").rgba,
-  }
-}
-
-// An image playing an animation's frames on the Runtime's clock. It pauses
-// while the terminal loses focus, stops after its loops on the last frame, and
-// plays at most every throttled_frame_interval unless its frames stay uploaded.
-fn animated(ctx: &mut runtime::Runtime, value: ImageAnimation, styles: layout_style::Style?) &mut Image {
-  validate(value)
-  let control = create(ctx, frame_data(value, 0), value.frames, value.loops, value.matte, styles)
-  control.start()
-  control
-}
-
-private fn create(
+// An image of `source`: a file's path or encoded bytes, read and decoded in
+// the background, decoded pixels, or an animation. Nothing paints while a file
+// loads; `on_error` reports one that can't be read or decoded. A GIF plays on
+// the Runtime's clock unless `play` is false, which shows its first frame. It
+// pauses while the terminal loses focus, stops after its loops on the last
+// frame, and plays at most every throttled_frame_interval unless its frames
+// stay uploaded.
+//
+// Without a size from `styles`, an image takes its natural size: its pixels
+// in terminal cells, shrunk, keeping its proportions, to fit the space it has
+// and at most `width` by `height` cells.
+fn new(
   ctx: &mut runtime::Runtime,
-  source: ImageData,
-  frames: [ImageFrame],
-  loops: Int,
-  matte: color::Color,
+  source: ImageSource,
   styles: layout_style::Style?,
+  play: Bool?,
+  matte: color::Color?,
+  on_error: fn(Str)?,
+  width: Int?,
+  height: Int?,
 ) &mut Image {
+  let background = matte.or(color::rgb(0, 0, 0))
+  require_rgb(background)
   let retained = ctx.create_node(styles.or(layout_style::new()))
   let control = &mut Image{
     node_ref: retained,
     ctx,
-    source: Maybe::new<ImageData>(source),
-    revision: 1,
-    frames,
-    loops,
-    matte,
+    source: Maybe::new<ImageData>(),
+    revision: 0,
+    animation: Maybe::new<ImageAnimation>(),
+    player: Maybe::new<&mut gif::Player>(),
+    delays: [],
+    matte: background,
+    play: play.or(true),
+    on_error,
+    max_width: width,
+    max_height: height,
+    generation: 0,
     frame: 0,
     shown_at: 0,
     timeline: Maybe::new<&mut motion::Timeline>(),
     finished: false,
     focused: ctx.terminal_focus().or(event::TerminalFocus::gained) == event::TerminalFocus::gained,
-    painted: &mut Painted{playback: Playback::unpainted},
+    painted: &mut Painted{
+      playback: Playback::unpainted,
+      cell_width: 0,
+      cell_height: 0,
+    },
   }
   retained.bind(control)
   let remove_focus = ctx.on_terminal_focus(fn(value: event::TerminalFocus) {
@@ -450,18 +575,49 @@ private fn create(
   if retained.style().border != layout_style::Border::none {
     retained.set_border_width(1)
   }
-  // Images are measured leaves, but have no intrinsic layout size. Applications
-  // allocate their rectangle with Style, just as in OpenTUI's image element.
   retained.set_measure(fn(input: node::MeasureInput) node::MeasureSize {
-    node::MeasureSize{width: 0.0, height: 0.0}
+    control.measure(input)
   })
   retained.on_cleanup(fn() {
     remove_focus()
     control.stop()
+    control.generation =+ 1
     control.source = Maybe::new<ImageData>()
-    control.frames = []
+    control.animation = Maybe::new<ImageAnimation>()
+    control.player = Maybe::new<&mut gif::Player>()
   })
+  control.show(source)
   control
+}
+
+// Reads a file's bytes, within largest_file.
+private fn read_file(path: Str) [Byte]!Str {
+  let info = try os::Stat(path) -> failure { Result::err(failure.error()) }
+  match info.Size() > Int64::from(largest_file) {
+    true => Result::err("encoded image exceeds 64 MiB"),
+    false => {
+      let read = try os::ReadFile(path) -> failure { Result::err(failure.error()) }
+      Result::ok(read)
+    },
+  }
+}
+
+// A file's bytes as what an Image shows: an animation for a GIF of more than
+// one frame, else decoded pixels.
+private fn prepare(encoded: [Byte], matte: color::Color) ImageSource!Str {
+  let decoded = match gif::is_gif(encoded) {
+    true => decode_animation(encoded, matte),
+    false => Result::err("still"),
+  }
+  match decoded {
+    ok(value) => {
+      match frame_count(value) > 1 {
+        true => Result::ok(value),
+        false => Result::ok(try decode(encoded, matte)),
+      }
+    },
+    err(_) => Result::ok(try decode(encoded, matte)),
+  }
 }
 
 impl node::Renderable for Image {
@@ -492,11 +648,28 @@ impl node::Renderable for Image {
           ctx.buffer.cell_pixel_height,
         )
         let visible = geometry::intersect(destination, ctx.clip)
-        let retain = (not self.finished) and self.frames.size() > 1 and source.width * source.height * 4 <= animation_budget / self.frames.size()
+        let retain = match self.animation {
+          animation => (not self.finished) and frame_count(animation) > 1 and animation_fits(animation),
+          _ => false,
+        }
         if ctx.buffer.native_images {
           self.painted.playback = match retain {
             true => Playback::retained,
             false => Playback::resent,
+          }
+          // A cell size other than the one natural size was measured in
+          // measures it again.
+          if self.painted.cell_width != ctx.buffer.cell_pixel_width or self.painted.cell_height != ctx.buffer.cell_pixel_height {
+            self.painted.cell_width = ctx.buffer.cell_pixel_width
+            self.painted.cell_height = ctx.buffer.cell_pixel_height
+            let node_ref = self.node_ref
+            let _ = (self.ctx.dispatch)(
+              fn() {
+                if not node_ref.is_destroyed() {
+                  node_ref.mark_measure_dirty()
+                }
+              },
+            )
           }
           ctx.buffer.add_image(
             paint::ImagePlacement{
@@ -541,31 +714,43 @@ impl node::Renderable for Image {
 }
 
 impl Image {
-  // Replaces the image with a still one, stopping any animation.
-  fn mut set_source(source: ImageData) {
+  // Replaces what the image shows, stopping any animation. A path or bytes
+  // load in the background; nothing paints until they do.
+  fn mut set_source(source: ImageSource) {
     self.node_ref.require_live()
-    self.stop()
-    self.frames = []
-    self.loops = 0
-    self.frame = 0
-    self.source = Maybe::new<ImageData>(copy_data(source))
-    self.revision =+ 1
-    self.node_ref.request_redraw()
+    self.show(source)
   }
 
-  // Replaces the image with an animation and plays it from its first frame.
-  fn mut set_animation(value: ImageAnimation) {
-    self.node_ref.require_live()
-    validate(value)
-    self.stop()
-    self.frames = value.frames
-    self.loops = value.loops
-    self.matte = value.matte
-    self.frame = 0
-    self.source = Maybe::new<ImageData>(frame_data(value, 0))
-    self.revision =+ 1
-    self.start()
-    self.node_ref.request_redraw()
+  // Plays an animation, or holds the frame shown.
+  fn mut set_play(value: Bool) {
+    if self.play != value {
+      self.play = value
+      self.stop()
+      if value and not self.finished {
+        self.start()
+      }
+    }
+  }
+
+  fn mut set_matte(value: color::Color) {
+    require_rgb(value)
+    if value.red != self.matte.red or value.green != self.matte.green or value.blue != self.matte.blue {
+      self.matte = value
+      self.node_ref.request_redraw()
+    }
+  }
+
+  fn mut set_on_error(handler: fn(Str)?) {
+    self.on_error = handler
+  }
+
+  // Bounds natural size, in cells.
+  fn mut set_max_size(width: Int?, height: Int?) {
+    if width != self.max_width or height != self.max_height {
+      self.max_width = width
+      self.max_height = height
+      self.node_ref.mark_measure_dirty()
+    }
   }
 
   // The index of the frame shown; 0 for a still image.
@@ -573,8 +758,8 @@ impl Image {
     self.frame
   }
 
-  // Whether the animation is advancing: it has frames left to show and the
-  // terminal has focus.
+  // Whether the animation is advancing: it has frames left to show, may play,
+  // and the terminal has focus.
   fn playing() Bool {
     match self.timeline {
       timeline => timeline.is_playing(),
@@ -582,22 +767,162 @@ impl Image {
     }
   }
 
+  private fn mut show(source: ImageSource) {
+    self.stop()
+    self.generation =+ 1
+    self.animation = Maybe::new<ImageAnimation>()
+    self.player = Maybe::new<&mut gif::Player>()
+    self.delays = []
+    self.frame = 0
+    self.finished = false
+    match source {
+      Str(path) => {
+        self.load(fn() [Byte]!Str {
+          read_file(path)
+        })
+      },
+      EncodedImage(file) => {
+        self.load(fn() [Byte]!Str {
+          match file.bytes.size() > largest_file {
+            true => Result::err("encoded image exceeds 64 MiB"),
+            false => Result::ok(file.bytes),
+          }
+        })
+      },
+      ImageData(data) => self.show_still(copy_data(data)),
+      ImageAnimation(value) => self.show_animation(value),
+    }
+  }
+
+  // Reads and decodes a file off the UI thread, then shows it, unless the
+  // image has since been replaced or destroyed.
+  private fn mut load(read: fn() [Byte]!Str) {
+    self.source = Maybe::new<ImageData>()
+    self.revision =+ 1
+    self.node_ref.mark_measure_dirty()
+    self.node_ref.request_redraw()
+    let generation = self.generation
+    let matte = self.matte
+    let dispatch = self.ctx.dispatch
+    async::start(fn() {
+      let loaded = match read() {
+        ok(encoded) => prepare(encoded, matte),
+        err(failure) => Result::err(failure),
+      }
+      let _ = dispatch(fn() {
+        if (not self.node_ref.is_destroyed()) and self.generation == generation {
+          match loaded {
+            ok(source) => {
+              match source {
+                ImageData(data) => self.show_still(data),
+                ImageAnimation(value) => self.show_animation(value),
+                _ => (),
+              }
+            },
+            err(failure) => {
+              match self.on_error {
+                report => report(failure),
+                _ => (),
+              }
+            },
+          }
+        }
+      })
+    })
+  }
+
+  private fn mut show_still(data: ImageData) {
+    self.source = Maybe::new(data)
+    self.revision =+ 1
+    self.node_ref.mark_measure_dirty()
+    self.node_ref.request_redraw()
+  }
+
+  private fn mut show_animation(value: ImageAnimation) {
+    validate(value)
+    self.animation = Maybe::new(value)
+    self.matte = value.matte
+    self.player = match value.decoded {
+      index => Maybe::new(gif::player(index)),
+      _ => Maybe::new<&mut gif::Player>(),
+    }
+    self.delays = delays(value)
+    self.source = Maybe::new(self.frame_data(0))
+    self.revision =+ 1
+    if self.play {
+      self.start()
+    }
+    self.node_ref.mark_measure_dirty()
+    self.node_ref.request_redraw()
+  }
+
+  // Frame `index` of the animation, as cell fallback reads it: RGBA without
+  // composited pixels.
+  private fn mut frame_data(index: Int) ImageData {
+    let value = self.animation.expect("an animation")
+    ImageData{
+      width: value.width,
+      height: value.height,
+      pixels: [],
+      rgba: match self.player {
+        player => player.frame(index),
+        _ => value.frames.at(index).expect("animation frame").rgba,
+      },
+    }
+  }
+
+  // Natural size: the picture's pixels in cells, shrunk to fit the space and
+  // max size, keeping its proportions.
+  private fn measure(input: node::MeasureInput) node::MeasureSize {
+    match self.source {
+      source => {
+        let cell_width = match self.painted.cell_width > 0 {
+          true => self.painted.cell_width,
+          false => assumed_cell_width,
+        }
+        let cell_height = match self.painted.cell_height > 0 {
+          true => self.painted.cell_height,
+          false => assumed_cell_height,
+        }
+        mut columns = (source.width + cell_width - 1) / cell_width
+        mut rows = (source.height + cell_height - 1) / cell_height
+        let width_limit = limit(self.max_width, input.width, input.width_mode)
+        let height_limit = limit(self.max_height, input.height, input.height_mode)
+        if width_limit >= 0 and columns > width_limit {
+          rows = max(1, rows * width_limit / columns)
+          columns = width_limit
+        }
+        if height_limit >= 0 and rows > height_limit {
+          columns = max(1, columns * height_limit / rows)
+          rows = height_limit
+        }
+        node::MeasureSize{width: Float32::fit(columns), height: Float32::fit(rows)}
+      },
+      _ => node::MeasureSize{width: 0.0, height: 0.0},
+    }
+  }
+
   private fn mut start() {
     self.finished = false
     self.shown_at = 0
-    if self.frames.size() > 1 {
-      mut total = 0
-      for frame in self.frames {
-        total =+ frame.delay
-      }
-      let timeline = self.ctx.timeline(total, loop: true)
-      timeline.add(total, fn(frame: motion::Frame) {
-        self.advance(frame.iteration, total, frame.elapsed)
-      })
-      self.timeline = Maybe::new<&mut motion::Timeline>(timeline)
-      if self.focused {
-        let _ = timeline.play()
-      }
+    match self.animation {
+      value => {
+        if frame_count(value) > 1 {
+          mut total = 0
+          for delay in self.delays {
+            total =+ delay
+          }
+          let timeline = self.ctx.timeline(total, loop: true)
+          timeline.add(total, fn(frame: motion::Frame) {
+            self.advance(frame.iteration, total, frame.elapsed)
+          })
+          self.timeline = Maybe::new<&mut motion::Timeline>(timeline)
+          if self.focused {
+            let _ = timeline.play()
+          }
+        }
+      },
+      _ => (),
     }
   }
 
@@ -612,43 +937,23 @@ impl Image {
   // Shows the frame due `elapsed` milliseconds into loop `iteration` of a
   // `total`-millisecond animation.
   private fn mut advance(iteration: Int, total: Int, elapsed: Int) {
+    let value = self.animation.expect("an animation")
     let played = iteration * total + elapsed
     let throttled = self.painted.playback == Playback::resent or self.painted.playback == Playback::cells
     mut next = self.frame
-    if self.loops > 0 and iteration >= self.loops {
-      next = self.frames.size() - 1
+    if value.loops > 0 and iteration >= value.loops {
+      next = self.delays.size() - 1
       self.finish()
     } else if self.painted.playback == Playback::unpainted {
       next = 0
     } else if (not throttled) or played - self.shown_at >= throttled_frame_interval {
-      next = frame_at(self.frames, elapsed)
+      next = frame_at(self.delays, elapsed)
     }
     if next != self.frame {
       self.frame = next
       self.shown_at = played
-      self.source = Maybe::new<ImageData>(
-        ImageData{
-          width: self.source_width(),
-          height: self.source_height(),
-          pixels: [],
-          rgba: self.frames.at(next).expect("animation frame").rgba,
-        },
-      )
+      self.source = Maybe::new(self.frame_data(next))
       self.node_ref.request_redraw()
-    }
-  }
-
-  private fn source_width() Int {
-    match self.source {
-      source => source.width,
-      _ => 0,
-    }
-  }
-
-  private fn source_height() Int {
-    match self.source {
-      source => source.height,
-      _ => 0,
     }
   }
 
@@ -679,5 +984,30 @@ impl Image {
 
   fn mut destroy(recursive: Bool?) {
     self.node_ref.destroy(recursive)
+  }
+}
+
+// The most cells a measure may take on one axis, or -1 for no limit: the
+// smaller of a max size and the space given.
+private fn limit(maximum: Int?, available: Float32, mode: node::MeasureMode) Int {
+  let space = match mode {
+    node::MeasureMode::undefined => -1,
+    _ => Int::fit(available),
+  }
+  match maximum {
+    cap => {
+      match space >= 0 and space < cap {
+        true => space,
+        false => cap,
+      }
+    },
+    _ => space,
+  }
+}
+
+private fn max(left: Int, right: Int) Int {
+  match left > right {
+    true => left,
+    false => right,
   }
 }

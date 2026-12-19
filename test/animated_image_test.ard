@@ -255,7 +255,7 @@ test fn image_animation_validates_frames() Void!Str {
         frames: [],
         loops: 0,
         matte: ui::rgb(0, 0, 0),
-        decoded: Maybe::new<ui::GifIndex>(),
+        decoded: Maybe::new<ui::AnimationIndex>(),
       }
       let _ = ui::image(app.context, empty)
     },

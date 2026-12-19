@@ -1,0 +1,321 @@
+use ard/testing
+
+use go:bytes
+use cooper/ui
+use cooper/ui/animated_webp
+use cooper/ui/image_frames as frames
+use cooper/ui/image_player
+
+// One frame of an animated WebP: a width by height rectangle at (x, y) of one
+// RGBA color.
+struct Shot {
+  x: Int,
+  y: Int,
+  width: Int,
+  height: Int,
+  color: [Int],
+  duration: Int,
+  // ANMF flags: 1 disposes to the background, 2 doesn't blend.
+  flags: Int,
+  // The size its bitstream encodes, when not the frame's own.
+  drawn: Int,
+}
+
+let black = [0, 0, 0, 255]
+let white = [255, 255, 255, 255]
+
+fn shot(x: Int, width: Int, color: [Int], flags: Int) Shot {
+  Shot{
+    x,
+    y: 0,
+    width,
+    height: width,
+    color,
+    duration: 50,
+    flags,
+    drawn: 0,
+  }
+}
+
+// Bits written least significant first, as VP8L reads them.
+struct Bits {
+  out: &mut bytes::Buffer,
+  current: Int,
+  count: Int,
+}
+
+impl Bits {
+  fn mut write(value: Int, size: Int) {
+    mut rest = value
+    mut written = 0
+    while written < size {
+      written =+ 1
+      self.current = self.current + rest % 2 * power(self.count)
+      rest = rest / 2
+      self.count =+ 1
+      if self.count == 8 {
+        let _ = self.out.WriteByte(Byte::fit(self.current))
+        self.current = 0
+        self.count = 0
+      }
+    }
+  }
+
+  fn mut bytes() [Byte] {
+    if self.count > 0 {
+      let _ = self.out.WriteByte(Byte::fit(self.current))
+      self.current = 0
+      self.count = 0
+    }
+    self.out.Bytes()
+  }
+}
+
+fn power(exponent: Int) Int {
+  mut value = 1
+  mut place = 0
+  while place < exponent {
+    value = value * 2
+    place =+ 1
+  }
+  value
+}
+
+// A lossless bitstream of a rectangle of one color: each of its five prefix
+// codes has a single symbol, so pixels take no bits.
+fn solid(width: Int, height: Int, color: [Int]) [Byte] {
+  let bits = &mut Bits{
+    out: &mut bytes::Buffer{},
+    current: 0,
+    count: 0,
+  }
+  bits.write(47, 8)
+  bits.write(width - 1, 14)
+  bits.write(height - 1, 14)
+  bits.write(1, 1)
+  bits.write(0, 3)
+  // No transform, color cache, or meta prefix codes.
+  bits.write(0, 3)
+  // Green, red, blue, and alpha, each one 8-bit symbol.
+  for channel in [1, 0, 2, 3] {
+    bits.write(1, 1)
+    bits.write(0, 1)
+    bits.write(1, 1)
+    bits.write(color.at(channel).expect("channel"), 8)
+  }
+  // Distance, one 1-bit symbol.
+  bits.write(1, 1)
+  bits.write(0, 1)
+  bits.write(0, 1)
+  bits.write(0, 1)
+  bits.bytes()
+}
+
+// `value` as a little-endian number of `size` bytes.
+fn number(value: Int, size: Int) [Byte] {
+  let out = &mut List::new<Byte>()
+  mut rest = value
+  while out.size() < size {
+    out.push(Byte::fit(rest % 256))
+    rest = rest / 256
+  }
+  out.*
+}
+
+fn chunk(out: &mut bytes::Buffer, kind: Str, data: [Byte]) {
+  let _ = out.Write(kind.bytes())
+  let _ = out.Write(number(data.size(), 4))
+  let _ = out.Write(data)
+  if data.size() % 2 == 1 {
+    let _ = out.WriteByte(Byte::from(0))
+  }
+}
+
+// A 4x4 animated WebP of `shots` played `plays` times.
+fn encode(shots: [Shot], plays: Int) [Byte] {
+  let body = &mut bytes::Buffer{}
+  let header = &mut bytes::Buffer{}
+  // Animation and alpha flags.
+  let _ = header.Write(number(18, 4))
+  let _ = header.Write(number(3, 3))
+  let _ = header.Write(number(3, 3))
+  chunk(body, "VP8X", header.Bytes())
+  let anim = &mut bytes::Buffer{}
+  let _ = anim.Write(number(0, 4))
+  let _ = anim.Write(number(plays, 2))
+  chunk(body, "ANIM", anim.Bytes())
+  for frame in shots {
+    let data = &mut bytes::Buffer{}
+    let _ = data.Write(number(frame.x / 2, 3))
+    let _ = data.Write(number(frame.y / 2, 3))
+    let _ = data.Write(number(frame.width - 1, 3))
+    let _ = data.Write(number(frame.height - 1, 3))
+    let _ = data.Write(number(frame.duration, 3))
+    let _ = data.WriteByte(Byte::fit(frame.flags))
+    let drawn = match frame.drawn > 0 {
+      true => frame.drawn,
+      false => frame.width,
+    }
+    chunk(data, "VP8L", solid(drawn, drawn, frame.color))
+    chunk(body, "ANMF", data.Bytes())
+  }
+  let out = &mut bytes::Buffer{}
+  let _ = out.Write("RIFF".bytes())
+  let _ = out.Write(number(4 + body.Len(), 4))
+  let _ = out.Write("WEBP".bytes())
+  let _ = out.Write(body.Bytes())
+  out.Bytes()
+}
+
+// The RGBA of a 4-wide picture's pixel at (x, y), as "red green blue alpha".
+fn pixel(rgba: [Byte], x: Int, y: Int) Str {
+  let at = (y * 4 + x) * 4
+  "{channel(rgba, at)} {channel(rgba, at + 1)} {channel(rgba, at + 2)} {channel(rgba, at + 3)}"
+}
+
+fn channel(rgba: [Byte], at: Int) Int {
+  Int::from(rgba.at(at).or(Byte::from(0)))
+}
+
+// The bytes before `end`.
+fn bytes_before(encoded: [Byte], end: Int) [Byte] {
+  let out = &mut List::new<Byte>()
+  for value, index in encoded {
+    if index < end {
+      out.push(value)
+    }
+  }
+  out.*
+}
+
+test fn index_reads_frames_from_chunk_headers() Void!Str {
+  let index = try animated_webp::index(
+    encode(
+      [
+        shot(0, 4, black, 0),
+        shot(2, 2, white, 1),
+        Shot{
+          x: 0,
+          y: 2,
+          width: 2,
+          height: 2,
+          color: white,
+          duration: 5,
+          flags: 2,
+          drawn: 0,
+        },
+      ],
+      3,
+    ),
+  )
+  try testing::assert(
+    index.format == frames::Format::webp and index.width == 4 and index.height == 4,
+    "expected a 4x4 animated WebP",
+  )
+  try testing::assert(index.frames.size() == 3, "expected three frames, got {index.frames.size()}")
+  try testing::assert(index.plays == 3, "expected three plays, got {index.plays}")
+  let second = index.frames.at(1).expect("frame")
+  try testing::assert(
+    second.x == 2 and second.width == 2 and second.delay == 50 and second.disposal == frames::Disposal::clear and second.blend,
+    "expected a blended 2x2 frame at (2, 0) shown 50ms and cleared",
+  )
+  let third = index.frames.at(2).expect("frame")
+  testing::assert(
+    third.y == 2 and third.delay == 100 and third.disposal == frames::Disposal::keep and (not third.blend),
+    "expected an unblended frame at (0, 2) kept, its 5ms shown as 100ms",
+  )
+}
+
+test fn index_rejects_a_still_webp() Void!Str {
+  let still = &mut bytes::Buffer{}
+  chunk(still, "VP8L", solid(4, 4, white))
+  let encoded = &mut bytes::Buffer{}
+  let _ = encoded.Write("RIFF".bytes())
+  let _ = encoded.Write(number(4 + still.Len(), 4))
+  let _ = encoded.Write("WEBP".bytes())
+  let _ = encoded.Write(still.Bytes())
+  try testing::assert(
+    animated_webp::index(encoded.Bytes()).is_err(),
+    "expected a still WebP not to index",
+  )
+  // The still decodes as it always has.
+  let decoded = try ui::decode_image(encoded.Bytes())
+  testing::assert(pixel(decoded.rgba, 3, 3) == "255 255 255 255", "expected the still WebP white")
+}
+
+test fn player_composites_frames_as_their_disposal_and_blending_leave_them() Void!Str {
+  let red = [255, 0, 0, 255]
+  // Kept squares accumulate.
+  let kept = image_player::player(
+    try animated_webp::index(encode([shot(0, 4, black, 0), shot(2, 2, white, 0)], 0)),
+  ).frame(1)
+  try testing::assert(
+    pixel(kept, 0, 0) == "0 0 0 255" and pixel(kept, 2, 0) == "255 255 255 255",
+    "expected the white square over black, got {pixel(kept, 2, 0)}",
+  )
+  // A disposed square is transparent when the next frame draws.
+  let cleared = image_player::player(
+    try animated_webp::index(encode([shot(0, 4, black, 0), shot(2, 2, white, 1), shot(0, 2, red, 0)], 0)),
+  ).frame(2)
+  try testing::assert(
+    pixel(cleared, 2, 0) == "0 0 0 0" and pixel(cleared, 0, 0) == "255 0 0 255",
+    "expected the white square cleared, got {pixel(cleared, 2, 0)}",
+  )
+  // A translucent square blends over the picture, or replaces it.
+  let translucent = [255, 0, 0, 128]
+  let blended = image_player::player(
+    try animated_webp::index(encode([shot(0, 4, white, 0), shot(0, 2, translucent, 0)], 0)),
+  ).frame(1)
+  try testing::assert(
+    pixel(blended, 0, 0) == "255 127 127 255",
+    "expected the square blended over white, got {pixel(blended, 0, 0)}",
+  )
+  let replaced = image_player::player(
+    try animated_webp::index(encode([shot(0, 4, white, 0), shot(0, 2, translucent, 2)], 0)),
+  ).frame(1)
+  testing::assert(
+    pixel(replaced, 0, 0) == "255 0 0 128",
+    "expected the square replaced, got {pixel(replaced, 0, 0)}",
+  )
+}
+
+test fn index_ends_an_animated_webp_cut_short_with_its_last_whole_frame() Void!Str {
+  let whole = encode([shot(0, 4, black, 0), shot(2, 2, white, 0), shot(0, 2, white, 0)], 0)
+  let index = try animated_webp::index(bytes_before(whole, whole.size() - 4))
+  testing::assert(
+    index.frames.size() == 2,
+    "expected the two whole frames, got {index.frames.size()}",
+  )
+}
+
+test fn encoded_animated_webps_decode_as_animations_and_stills() Void!Str {
+  let encoded = encode([shot(0, 4, black, 0), shot(2, 2, white, 0)], 0)
+  let animation = try ui::decode_animation(encoded)
+  try testing::assert(ui::image_frame_count(animation) == 2, "expected two frames")
+  // A still decode shows the first frame.
+  let still = try ui::decode_image(encoded)
+  testing::assert(
+    still.width == 4 and pixel(still.rgba, 0, 0) == "0 0 0 255" and pixel(still.rgba, 2, 0) == "0 0 0 255",
+    "expected the first frame",
+  )
+}
+
+test fn a_frame_whose_bitstream_is_another_size_leaves_the_picture() Void!Str {
+  let oversized = Shot{
+    x: 0,
+    y: 0,
+    width: 2,
+    height: 2,
+    color: white,
+    duration: 50,
+    flags: 0,
+    drawn: 4,
+  }
+  let picture = image_player::player(
+    try animated_webp::index(encode([shot(0, 4, black, 0), oversized], 0)),
+  ).frame(1)
+  testing::assert(
+    pixel(picture, 0, 0) == "0 0 0 255" and pixel(picture, 3, 3) == "0 0 0 255",
+    "expected the black first frame unchanged, got {pixel(picture, 0, 0)}",
+  )
+}

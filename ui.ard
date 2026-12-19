@@ -3,9 +3,9 @@ use cooper/ui/color as color_value
 use cooper/ui/cursor as cursor_value
 use cooper/ui/divider as divider_control
 use cooper/ui/geometry as geometry_value
-use cooper/ui/gif
 use cooper/ui/grapheme as grapheme_value
 use cooper/ui/image as image_control
+use cooper/ui/image_frames
 use cooper/ui/input as input_control
 use cooper/ui/rich_text
 use cooper/ui/scroll_box as scroll_box_control
@@ -50,7 +50,7 @@ type ImageFrame = image_control::ImageFrame
 type ImageAnimation = image_control::ImageAnimation
 type EncodedImage = image_control::EncodedImage
 type ImageSource = image_control::ImageSource
-type GifIndex = gif::Index
+type AnimationIndex = image_frames::Index
 type Input = input_control::Input
 type InputAction = input_control::Action
 type TextAreaAction = text_area_control::Action

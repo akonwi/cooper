@@ -1,0 +1,120 @@
+use go:bytes
+use go:io
+
+// What an animated image's index records about its frames, whichever format
+// it is in: where each frame's encoded data lies and how it shows. A player
+// decodes one frame at a time from them, so an animation of any length takes
+// memory for one picture.
+
+// The formats an index reads.
+enum Format {
+  gif,
+  png,
+  webp,
+}
+
+// What becomes of a frame's rectangle before the next frame draws.
+enum Disposal {
+  // It stays as the frame left it.
+  keep,
+  // It's cleared to transparency, as browsers do whatever the background
+  // color the file names.
+  clear,
+  // It's restored to what it held before the frame drew.
+  restore,
+}
+
+// Where one frame's data lies in an encoded image, and how it shows.
+struct Frame {
+  // The frame's encoded data: from a GIF's graphic control extension, or its
+  // image descriptor without one, to the end of its image data; an animated
+  // PNG's IDAT or fdAT chunks; or the chunks in an animated WebP's ANMF.
+  start: Int,
+  end: Int,
+  // Where the frame's rectangle lies on the canvas, which a GIF's decoded
+  // frame carries itself.
+  x: Int,
+  y: Int,
+  width: Int,
+  height: Int,
+  // Milliseconds. A delay of 10 ms or less shows for 100 ms, as browsers
+  // time animations.
+  delay: Int,
+  disposal: Disposal,
+  // Whether the frame is composited over the picture so far, rather than
+  // replacing its rectangle.
+  blend: Bool,
+}
+
+// An animated image's frames and how many times it plays; 0 plays forever.
+struct Index {
+  format: Format,
+  encoded: [Byte],
+  width: Int,
+  height: Int,
+  // The bytes every frame is decoded with: a GIF's header, logical screen
+  // descriptor, and global color table; an animated PNG's IHDR data followed
+  // by its whole PLTE and tRNS chunks. A WebP's frames need none.
+  head: [Byte],
+  frames: [Frame],
+  plays: Int,
+}
+
+// The most frames an index holds, so a small file cannot claim an unbounded
+// number of them.
+let max_frames = 10000
+
+// The delay, in milliseconds, browsers show a frame timed at `delay`.
+fn shown_delay(delay: Int) Int {
+  match delay <= 10 {
+    true => 100,
+    false => delay,
+  }
+}
+
+// Whether an animation's canvas is a size Cooper shows.
+fn valid_canvas(width: Int, height: Int) Bool {
+  width > 0 and height > 0 and width <= 4096 and height <= 4096
+}
+
+// The byte at `position`, or 0 past the end.
+fn byte_at(encoded: [Byte], position: Int) Int {
+  match encoded.at(position) {
+    value => Int::from(value),
+    _ => 0,
+  }
+}
+
+// The little-endian unsigned integer of `size` bytes at `position`.
+fn little_endian(encoded: [Byte], position: Int, size: Int) Int {
+  mut value = 0
+  mut place = size - 1
+  while place >= 0 {
+    value = value * 256 + byte_at(encoded, position + place)
+    place =- 1
+  }
+  value
+}
+
+// The big-endian unsigned integer of `size` bytes at `position`.
+fn big_endian(encoded: [Byte], position: Int, size: Int) Int {
+  mut value = 0
+  mut place = 0
+  while place < size {
+    value = value * 256 + byte_at(encoded, position + place)
+    place =+ 1
+  }
+  value
+}
+
+// A copy of the bytes from `start` to `end`, stopping at the end of encoded.
+fn range(encoded: [Byte], start: Int, end: Int) [Byte] {
+  let copied = &mut bytes::Buffer{}
+  let _ = io::Copy(copied, section(encoded, start, end))
+  copied.Bytes()
+}
+
+// A reader of the bytes from `start` to `end`.
+fn section(encoded: [Byte], start: Int, end: Int) &mut io::SectionReader {
+  io::NewSectionReader(bytes::NewReader(encoded), Int64::from(start), Int64::from(end - start))
+}

@@ -1,0 +1,391 @@
+use ard/testing
+
+use go:bytes
+use go:compress/zlib
+use cooper/ui
+use cooper/ui/apng
+use cooper/ui/image_frames as frames
+use cooper/ui/image_player
+use go:hash/crc32
+
+// One frame of an animated PNG: a width by height rectangle at (x, y) of one
+// RGBA color, or, for the first, a 4x4 black canvas with a white 2x2 square
+// in its corner.
+struct Shot {
+  x: Int,
+  y: Int,
+  width: Int,
+  height: Int,
+  color: [Int],
+  delay: [Int],
+  dispose: Int,
+  blend: Int,
+}
+
+let white = [255, 255, 255, 255]
+
+// A 2x2 square of `color` at (x, 0), shown for 50ms.
+fn square(x: Int, color: [Int], dispose: Int, blend: Int) Shot {
+  Shot{
+    x,
+    y: 0,
+    width: 2,
+    height: 2,
+    color,
+    delay: [5, 100],
+    dispose,
+    blend,
+  }
+}
+
+// The 4x4 first frame, kept, shown for 50ms.
+fn canvas() Shot {
+  Shot{
+    x: 0,
+    y: 0,
+    width: 4,
+    height: 4,
+    color: [],
+    delay: [1, 20],
+    dispose: 0,
+    blend: 0,
+  }
+}
+
+// A shot's pixels as filtered RGBA scanlines, compressed.
+fn image_data(shot: Shot) [Byte] {
+  let raw = &mut bytes::Buffer{}
+  for y in 0..shot.height - 1 {
+    let _ = raw.WriteByte(Byte::from(0))
+    for x in 0..shot.width - 1 {
+      let color = match shot.color.size() == 0 {
+        true => {
+          match x < 2 and y < 2 {
+            true => white,
+            false => [0, 0, 0, 255],
+          }
+        },
+        false => shot.color,
+      }
+      for channel in color {
+        let _ = raw.WriteByte(Byte::fit(channel))
+      }
+    }
+  }
+  let compressed = &mut bytes::Buffer{}
+  let writer = zlib::NewWriter(compressed)
+  let _ = writer.Write(raw.Bytes())
+  let _ = writer.Close()
+  compressed.Bytes()
+}
+
+// `value` as a big-endian number of `size` bytes.
+fn number(value: Int, size: Int) [Byte] {
+  let digits = &mut List::new<Byte>()
+  mut rest = value
+  while digits.size() < size {
+    digits.push(Byte::fit(rest % 256))
+    rest = rest / 256
+  }
+  let out = &mut List::new<Byte>()
+  mut place = size - 1
+  while place >= 0 {
+    out.push(digits.at(place).expect("digit"))
+    place =- 1
+  }
+  out.*
+}
+
+// The bytes from `start` to `end`.
+fn bytes_between(encoded: [Byte], start: Int, end: Int) [Byte] {
+  let out = &mut List::new<Byte>()
+  for value, index in encoded {
+    if index >= start and index < end {
+      out.push(value)
+    }
+  }
+  out.*
+}
+
+// The first frame with another disposal.
+fn disposed_canvas(dispose: Int) Shot {
+  Shot{
+    x: 0,
+    y: 0,
+    width: 4,
+    height: 4,
+    color: [],
+    delay: [1, 20],
+    dispose,
+    blend: 0,
+  }
+}
+
+// A 2x2 square shown for 3/0 s.
+fn undenominated(x: Int, dispose: Int, blend: Int) Shot {
+  Shot{
+    x,
+    y: 0,
+    width: 2,
+    height: 2,
+    color: white,
+    delay: [3, 0],
+    dispose,
+    blend,
+  }
+}
+
+fn chunk(out: &mut bytes::Buffer, kind: Str, data: [Byte]) {
+  let _ = out.Write(number(data.size(), 4))
+  let _ = out.Write(kind.bytes())
+  let _ = out.Write(data)
+  let sum = crc32::ChecksumIEEE(joined([kind.bytes(), data]))
+  let _ = out.Write(number(Int::fit(sum), 4))
+}
+
+fn joined(parts: [[Byte]]) [Byte] {
+  let out = &mut bytes::Buffer{}
+  for part in parts {
+    let _ = out.Write(part)
+  }
+  out.Bytes()
+}
+
+// A 4x4 RGBA animated PNG of `shots` played `plays` times. Its default image
+// is the first shot, or, when `hidden`, a separate image before the first
+// frame control.
+fn encode(shots: [Shot], plays: Int, hidden: Bool) [Byte] {
+  let out = &mut bytes::Buffer{}
+  let _ = out.Write(
+    [
+      Byte::from(137),
+      Byte::from(80),
+      Byte::from(78),
+      Byte::from(71),
+      Byte::from(13),
+      Byte::from(10),
+      Byte::from(26),
+      Byte::from(10),
+    ],
+  )
+  chunk(
+    out,
+    "IHDR",
+    joined(
+      [
+        number(4, 4),
+        number(4, 4),
+        [Byte::from(8), Byte::from(6), Byte::from(0), Byte::from(0), Byte::from(0)],
+      ],
+    ),
+  )
+  chunk(out, "acTL", joined([number(shots.size(), 4), number(plays, 4)]))
+  mut sequence = 0
+  if hidden {
+    chunk(
+      out,
+      "IDAT",
+      image_data(
+        Shot{
+          x: 0,
+          y: 0,
+          width: 4,
+          height: 4,
+          color: [0, 0, 255, 255],
+          delay: [1, 1],
+          dispose: 0,
+          blend: 0,
+        },
+      ),
+    )
+  }
+  for shot, index in shots {
+    chunk(
+      out,
+      "fcTL",
+      joined(
+        [
+          number(sequence, 4),
+          number(shot.width, 4),
+          number(shot.height, 4),
+          number(shot.x, 4),
+          number(shot.y, 4),
+          number(shot.delay.at(0).expect("numerator"), 2),
+          number(shot.delay.at(1).expect("denominator"), 2),
+          [Byte::fit(shot.dispose), Byte::fit(shot.blend)],
+        ],
+      ),
+    )
+    sequence =+ 1
+    if index == 0 and not hidden {
+      chunk(out, "IDAT", image_data(shot))
+    } else {
+      chunk(out, "fdAT", joined([number(sequence, 4), image_data(shot)]))
+      sequence =+ 1
+    }
+  }
+  chunk(out, "IEND", "".bytes())
+  out.Bytes()
+}
+
+// The RGBA of a 4-wide picture's pixel at (x, y), as "red green blue alpha".
+fn pixel(rgba: [Byte], x: Int, y: Int) Str {
+  let at = (y * 4 + x) * 4
+  "{channel(rgba, at)} {channel(rgba, at + 1)} {channel(rgba, at + 2)} {channel(rgba, at + 3)}"
+}
+
+test fn index_reads_frame_controls_from_chunk_headers() Void!Str {
+  let index = try apng::index(encode([canvas(), square(2, white, 1, 0), undenominated(1, 2, 1)], 2, false))
+  try testing::assert(
+    index.format == frames::Format::png and index.width == 4 and index.height == 4,
+    "expected a 4x4 animated PNG",
+  )
+  try testing::assert(index.frames.size() == 3, "expected three frames, got {index.frames.size()}")
+  try testing::assert(index.plays == 2, "expected two plays, got {index.plays}")
+  let second = index.frames.at(1).expect("frame")
+  try testing::assert(
+    second.x == 2 and second.y == 0 and second.width == 2 and second.height == 2,
+    "expected the second frame's rectangle at (2, 0)",
+  )
+  try testing::assert(second.delay == 50, "expected 5/100 s as 50ms, got {second.delay}")
+  try testing::assert(
+    second.disposal == frames::Disposal::clear and not second.blend,
+    "expected the second frame cleared and not blended",
+  )
+  let third = index.frames.at(2).expect("frame")
+  try testing::assert(
+    third.delay == 30,
+    "expected 3 over a zero denominator as 3/100 s, got {third.delay}",
+  )
+  testing::assert(
+    third.disposal == frames::Disposal::restore and third.blend,
+    "expected the third frame restored and blended",
+  )
+}
+
+test fn index_rejects_a_still_png_and_restores_a_first_frame_by_clearing() Void!Str {
+  let still = encode([canvas()], 0, false)
+  // A PNG without an acTL chunk: the IHDR, then the rest after acTL.
+  let without = joined([bytes_between(still, 0, 33), bytes_between(still, 53, still.size())])
+  try testing::assert(apng::index(without).is_err(), "expected a still PNG not to index")
+  try testing::assert(image_player::index(without).is_err(), "expected a still PNG not to play")
+  let index = try apng::index(encode([disposed_canvas(2)], 0, false))
+  testing::assert(
+    index.frames.at(0).expect("frame").disposal == frames::Disposal::clear,
+    "expected the first frame's restore to clear",
+  )
+}
+
+test fn a_hidden_default_image_is_not_a_frame() Void!Str {
+  let index = try apng::index(encode([canvas(), square(2, white, 0, 0)], 0, true))
+  try testing::assert(index.frames.size() == 2, "expected two frames, got {index.frames.size()}")
+  let first = image_player::player(index).frame(0)
+  testing::assert(
+    pixel(first, 0, 0) == "255 255 255 255" and pixel(first, 3, 3) == "0 0 0 255",
+    "expected the first frame, not the blue default image",
+  )
+}
+
+test fn player_composites_frames_as_their_disposal_and_blending_leave_them() Void!Str {
+  // Kept squares accumulate.
+  let kept = image_player::player(
+    try apng::index(encode([canvas(), square(2, white, 0, 0)], 0, false)),
+  ).frame(1)
+  try testing::assert(
+    pixel(kept, 0, 0) == "255 255 255 255" and pixel(kept, 2, 0) == "255 255 255 255",
+    "expected both squares, got {pixel(kept, 0, 0)} and {pixel(kept, 2, 0)}",
+  )
+  // A cleared square is transparent when the next frame draws.
+  let cleared = image_player::player(
+    try apng::index(encode([canvas(), square(2, white, 1, 0), square(0, [255, 0, 0, 255], 0, 0)], 0, false)),
+  ).frame(2)
+  try testing::assert(
+    pixel(cleared, 2, 0) == "0 0 0 0" and pixel(cleared, 0, 0) == "255 0 0 255",
+    "expected the second square cleared, got {pixel(cleared, 2, 0)}",
+  )
+  // A restored square holds what it did before.
+  let restored = image_player::player(
+    try apng::index(encode([canvas(), square(2, white, 2, 0), square(0, [255, 0, 0, 255], 0, 0)], 0, false)),
+  ).frame(2)
+  try testing::assert(
+    pixel(restored, 2, 0) == "0 0 0 255",
+    "expected the second square restored to black, got {pixel(restored, 2, 0)}",
+  )
+  // A translucent square replaces the picture under it, or blends over it.
+  let translucent = [255, 0, 0, 128]
+  let replaced = image_player::player(
+    try apng::index(encode([canvas(), square(0, translucent, 0, 0)], 0, false)),
+  ).frame(1)
+  try testing::assert(
+    pixel(replaced, 0, 0) == "255 0 0 128",
+    "expected the square replaced, got {pixel(replaced, 0, 0)}",
+  )
+  let blended = image_player::player(
+    try apng::index(encode([canvas(), square(0, translucent, 0, 1)], 0, false)),
+  ).frame(1)
+  testing::assert(
+    pixel(blended, 0, 0) == "255 127 127 255",
+    "expected the square blended over white, got {pixel(blended, 0, 0)}",
+  )
+}
+
+test fn index_ends_an_animated_png_cut_short_with_its_last_whole_frame() Void!Str {
+  let whole = encode([canvas(), square(2, white, 0, 0), square(1, white, 0, 0)], 0, false)
+  let cut = bytes_between(whole, 0, whole.size() - 20)
+  let index = try apng::index(cut)
+  try testing::assert(
+    index.frames.size() == 2,
+    "expected the two whole frames, got {index.frames.size()}",
+  )
+  testing::assert(
+    pixel(image_player::player(index).frame(1), 2, 0) == "255 255 255 255",
+    "expected the cut PNG's frames to decode",
+  )
+}
+
+test fn encoded_animated_pngs_decode_as_animations() Void!Str {
+  let encoded = encode([canvas(), square(2, white, 0, 0)], 0, false)
+  let animation = try ui::decode_animation(encoded)
+  try testing::assert(ui::image_frame_count(animation) == 2, "expected two frames")
+  // A still decode shows the default image.
+  let still = try ui::decode_image(encoded)
+  testing::assert(
+    still.width == 4 and pixel(still.rgba, 0, 0) == "255 255 255 255",
+    "expected the default image",
+  )
+}
+
+fn channel(rgba: [Byte], at: Int) Int {
+  Int::from(rgba.at(at).or(Byte::from(0)))
+}
+
+test fn a_frame_control_without_data_is_not_the_first_frame() Void!Str {
+  let encoded = encode([disposed_canvas(2), square(2, white, 0, 0)], 0, false)
+  // A frame control with no data chunks, just after acTL.
+  let orphan = &mut bytes::Buffer{}
+  chunk(
+    orphan,
+    "fcTL",
+    joined(
+      [
+        number(0, 4),
+        number(4, 4),
+        number(4, 4),
+        number(0, 8),
+        number(1, 2),
+        number(10, 2),
+        number(0, 2),
+      ],
+    ),
+  )
+  let index = try apng::index(
+    joined(
+      [bytes_between(encoded, 0, 53), orphan.Bytes(), bytes_between(encoded, 53, encoded.size())],
+    ),
+  )
+  try testing::assert(index.frames.size() == 2, "expected two frames, got {index.frames.size()}")
+  testing::assert(
+    index.frames.at(0).expect("frame").disposal == frames::Disposal::clear,
+    "expected the first frame with data to clear rather than restore",
+  )
+}

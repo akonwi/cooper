@@ -1,0 +1,154 @@
+use go:bytes
+use cooper/ui/image_frames as frames
+use go:image
+use go:webp
+
+// Animated WebPs: an index reads a WebP's chunk headers and frame headers
+// without decompressing anything, and decode rebuilds one frame as a WebP of
+// its own.
+
+// Whether encoded begins as a WebP does.
+fn is_webp(encoded: [Byte]) Bool {
+  bytes::HasPrefix(encoded, "RIFF".bytes()) and bytes::Equal(frames::range(encoded, 8, 12), "WEBP".bytes())
+}
+
+// Reads a WebP's chunk headers and frame headers. A WebP without the
+// animation flag is an error, since it's still. One cut short ends with its
+// last whole frame, as browsers show one.
+fn index(encoded: [Byte]) frames::Index!Str {
+  if not is_webp(encoded) {
+    Result::err("expected a WebP image")
+  } else {
+    let riff_end = min(8 + frames::little_endian(encoded, 4, 4), encoded.size())
+    let found = &mut List::new<frames::Frame>()
+    mut animated = false
+    mut width = 0
+    mut height = 0
+    mut plays = 0
+    mut invalid = false
+    mut position = 12
+    mut done = false
+    while not done {
+      let length = frames::little_endian(encoded, position + 4, 4)
+      let data = position + 8
+      // An odd-length chunk is padded to an even one.
+      if data + length + length % 2 > riff_end {
+        done = true
+      } else if is_chunk(encoded, position, "VP8X") and length >= 10 {
+        animated = frames::byte_at(encoded, data) / 2 % 2 == 1
+        width = 1 + frames::little_endian(encoded, data + 4, 3)
+        height = 1 + frames::little_endian(encoded, data + 7, 3)
+      } else if is_chunk(encoded, position, "ANIM") and length >= 6 {
+        plays = frames::little_endian(encoded, data + 4, 2)
+      } else if is_chunk(encoded, position, "ANMF") {
+        let flags = frames::byte_at(encoded, data + 15)
+        let frame = frames::Frame{
+          start: data + 16,
+          end: data + length,
+          x: 2 * frames::little_endian(encoded, data, 3),
+          y: 2 * frames::little_endian(encoded, data + 3, 3),
+          width: 1 + frames::little_endian(encoded, data + 6, 3),
+          height: 1 + frames::little_endian(encoded, data + 9, 3),
+          delay: frames::shown_delay(frames::little_endian(encoded, data + 12, 3)),
+          disposal: match flags % 2 == 1 {
+            true => frames::Disposal::clear,
+            false => frames::Disposal::keep,
+          },
+          blend: flags / 2 % 2 == 0,
+        }
+        if length < 16 or frame.x + frame.width > width or frame.y + frame.height > height {
+          invalid = true
+          done = true
+        } else if found.size() >= frames::max_frames {
+          done = true
+        } else {
+          found.push(frame)
+        }
+      }
+      position = data + length + length % 2
+    }
+    if not animated {
+      Result::err("expected an animated WebP")
+    } else if not frames::valid_canvas(width, height) {
+      Result::err("image dimensions must be between 1 and 4096 pixels")
+    } else if invalid or found.size() == 0 {
+      Result::err("invalid animated WebP")
+    } else {
+      Result::ok(
+        frames::Index{
+          format: frames::Format::webp,
+          encoded,
+          width,
+          height,
+          head: "".bytes(),
+          frames: found.*,
+          plays,
+        },
+      )
+    }
+  }
+}
+
+// Whether the chunk at `position` is of type `kind`.
+private fn is_chunk(encoded: [Byte], position: Int, kind: Str) Bool {
+  bytes::Equal(frames::range(encoded, position, position + 4), kind.bytes())
+}
+
+// Decodes one frame alone, as a still WebP of the frame's bitstream chunks,
+// with an extended header naming its size when it has a separate alpha
+// channel. A bitstream of another size than its frame says is an error, so a
+// small frame can't claim a huge picture.
+fn decode(index: frames::Index, frame: frames::Frame) image::Image!Error {
+  let body = &mut bytes::Buffer{}
+  mut alpha = false
+  mut position = frame.start
+  while position + 8 <= frame.end {
+    let length = frames::little_endian(index.encoded, position + 4, 4)
+    let next = position + 8 + length + length % 2
+    if is_chunk(index.encoded, position, "ALPH") {
+      alpha = true
+    }
+    if is_chunk(index.encoded, position, "ALPH") or is_chunk(index.encoded, position, "VP8 ") or is_chunk(index.encoded, position, "VP8L") {
+      let _ = body.Write(frames::range(index.encoded, position, min(next, frame.end)))
+    }
+    position = next
+  }
+  let header = &mut bytes::Buffer{}
+  if alpha {
+    let _ = header.Write("VP8X".bytes())
+    write_number(header, 10, 4)
+    // Only the alpha flag.
+    write_number(header, 16, 4)
+    write_number(header, frame.width - 1, 3)
+    write_number(header, frame.height - 1, 3)
+  }
+  let rebuilt = &mut bytes::Buffer{}
+  let _ = rebuilt.Write("RIFF".bytes())
+  write_number(rebuilt, 4 + header.Len() + body.Len(), 4)
+  let _ = rebuilt.Write("WEBP".bytes())
+  let _ = rebuilt.Write(header.Bytes())
+  let _ = rebuilt.Write(body.Bytes())
+  let config = try webp::DecodeConfig(bytes::NewReader(rebuilt.Bytes()))
+  match config.Width == frame.width and config.Height == frame.height {
+    true => webp::Decode(bytes::NewReader(rebuilt.Bytes())),
+    false => Result::err(Error::new("animated WebP frame size mismatch")),
+  }
+}
+
+// Writes `value` as a little-endian number of `size` bytes.
+private fn write_number(out: &mut bytes::Buffer, value: Int, size: Int) {
+  mut rest = value
+  mut written = 0
+  while written < size {
+    let _ = out.WriteByte(Byte::fit(rest % 256))
+    rest = rest / 256
+    written =+ 1
+  }
+}
+
+private fn min(a: Int, b: Int) Int {
+  match a < b {
+    true => a,
+    false => b,
+  }
+}

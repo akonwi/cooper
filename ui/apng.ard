@@ -1,0 +1,244 @@
+use go:bytes
+use cooper/ui/image_frames as frames
+use go:hash/crc32
+use go:image
+use go:image/png
+
+// Animated PNGs: an index reads a PNG's chunk headers and frame controls
+// without decompressing anything, and decode rebuilds one frame as a PNG of
+// its own.
+
+let signature = [
+  Byte::from(137),
+  Byte::from(80),
+  Byte::from(78),
+  Byte::from(71),
+  Byte::from(13),
+  Byte::from(10),
+  Byte::from(26),
+  Byte::from(10),
+]
+
+// Whether encoded begins as a PNG does.
+fn is_png(encoded: [Byte]) Bool {
+  bytes::HasPrefix(encoded, signature)
+}
+
+// A frame control whose data chunks are still being read.
+struct Pending {
+  control: frames::Frame,
+  start: Int,
+  end: Int,
+}
+
+// Reads a PNG's chunk headers and frame controls. A PNG without an animation
+// control chunk is an error, since it's still. One cut short ends with its
+// last whole frame, as browsers show one. Its default image is the first
+// frame only when a frame control precedes it, as the format specifies.
+fn index(encoded: [Byte]) frames::Index!Str {
+  if not is_png(encoded) {
+    Result::err("expected a PNG image")
+  } else if not is_chunk(encoded, 8, "IHDR") or frames::big_endian(encoded, 8, 4) != 13 {
+    Result::err("invalid PNG image")
+  } else {
+    let width = frames::big_endian(encoded, 16, 4)
+    let height = frames::big_endian(encoded, 20, 4)
+    let head = &mut bytes::Buffer{}
+    let _ = head.Write(frames::range(encoded, 16, 29))
+    let found = &mut List::new<frames::Frame>()
+    mut animated = false
+    mut plays = 0
+    mut seen_data = false
+    mut invalid = false
+    mut pending = Maybe::new<Pending>()
+    mut position = 8
+    mut done = false
+    while not done {
+      let length = frames::big_endian(encoded, position, 4)
+      let data = position + 8
+      let next = data + length + 4
+      if length > 2147483647 or next > encoded.size() {
+        // Cut short: the frame being read may be missing data.
+        done = true
+      } else if is_chunk(encoded, position, "IEND") {
+        match pending {
+          frame => keep(found, frame),
+          _ => (),
+        }
+        pending = Maybe::new<Pending>()
+        done = true
+      } else if is_chunk(encoded, position, "acTL") and length == 8 {
+        animated = true
+        plays = frames::big_endian(encoded, data + 4, 4)
+      } else if is_chunk(encoded, position, "fcTL") and length == 26 {
+        match pending {
+          frame => keep(found, frame),
+          _ => (),
+        }
+        pending = Maybe::new<Pending>()
+        let control = frame_control(encoded, data, found.size() == 0)
+        if control.width == 0 or control.height == 0 or control.x + control.width > width or control.y + control.height > height {
+          invalid = true
+          done = true
+        } else if found.size() >= frames::max_frames {
+          done = true
+        } else {
+          pending = Maybe::new(
+            Pending{
+              control,
+              start: -1,
+              end: -1,
+            },
+          )
+        }
+      } else if is_chunk(encoded, position, "IDAT") or is_chunk(encoded, position, "fdAT") {
+        seen_data = true
+        match pending {
+          frame => {
+            pending = Maybe::new(
+              Pending{
+                control: frame.control,
+                start: match frame.start < 0 {
+                  true => position,
+                  false => frame.start,
+                },
+                end: next,
+              },
+            )
+          },
+          _ => (),
+        }
+      } else if (not seen_data) and (is_chunk(encoded, position, "PLTE") or is_chunk(encoded, position, "tRNS")) {
+        let _ = head.Write(frames::range(encoded, position, next))
+      }
+      position = next
+    }
+    if not animated {
+      Result::err("expected an animated PNG")
+    } else if not frames::valid_canvas(width, height) {
+      Result::err("image dimensions must be between 1 and 4096 pixels")
+    } else if invalid or found.size() == 0 {
+      Result::err("invalid animated PNG")
+    } else {
+      Result::ok(
+        frames::Index{
+          format: frames::Format::png,
+          encoded,
+          width,
+          height,
+          head: head.Bytes(),
+          frames: found.*,
+          plays,
+        },
+      )
+    }
+  }
+}
+
+// Adds the frame a frame control describes once its data chunks are read. A
+// frame control without data chunks isn't a frame.
+private fn keep(found: &mut [frames::Frame], pending: Pending) {
+  if pending.start >= 0 {
+    found.push(finished(pending))
+  }
+}
+
+private fn finished(pending: Pending) frames::Frame {
+  frames::Frame{
+    start: pending.start,
+    end: pending.end,
+    x: pending.control.x,
+    y: pending.control.y,
+    width: pending.control.width,
+    height: pending.control.height,
+    delay: pending.control.delay,
+    disposal: pending.control.disposal,
+    blend: pending.control.blend,
+  }
+}
+
+// The frame a frame control chunk's data at `data` describes, with no data
+// chunks yet.
+private fn frame_control(encoded: [Byte], data: Int, first: Bool) frames::Frame {
+  let numerator = frames::big_endian(encoded, data + 20, 2)
+  let denominator = match frames::big_endian(encoded, data + 22, 2) {
+    0 => 100,
+    value => value,
+  }
+  frames::Frame{
+    start: -1,
+    end: -1,
+    width: frames::big_endian(encoded, data + 4, 4),
+    height: frames::big_endian(encoded, data + 8, 4),
+    x: frames::big_endian(encoded, data + 12, 4),
+    y: frames::big_endian(encoded, data + 16, 4),
+    delay: frames::shown_delay(numerator * 1000 / denominator),
+    // The first frame has nothing before it to restore, so it clears.
+    disposal: match frames::byte_at(encoded, data + 24) {
+      1 => frames::Disposal::clear,
+      2 => {
+        match first {
+          true => frames::Disposal::clear,
+          false => frames::Disposal::restore,
+        }
+      },
+      _ => frames::Disposal::keep,
+    },
+    blend: frames::byte_at(encoded, data + 25) == 1,
+  }
+}
+
+// Whether the chunk at `position` is of type `kind`.
+private fn is_chunk(encoded: [Byte], position: Int, kind: Str) Bool {
+  bytes::Equal(frames::range(encoded, position + 4, position + 8), kind.bytes())
+}
+
+// Decodes one frame alone, as a PNG of the frame's size with the animation's
+// palette and transparency and the frame's data as its image data.
+fn decode(index: frames::Index, frame: frames::Frame) image::Image!Error {
+  let rebuilt = &mut bytes::Buffer{}
+  let _ = rebuilt.Write(signature)
+  let header = &mut bytes::Buffer{}
+  write_number(header, frame.width)
+  write_number(header, frame.height)
+  let _ = header.Write(frames::range(index.head, 8, 13))
+  write_chunk(rebuilt, "IHDR", header.Bytes())
+  let _ = rebuilt.Write(frames::range(index.head, 13, index.head.size()))
+  mut position = frame.start
+  while position < frame.end {
+    let length = frames::big_endian(index.encoded, position, 4)
+    let next = position + length + 12
+    if is_chunk(index.encoded, position, "IDAT") {
+      let _ = rebuilt.Write(frames::range(index.encoded, position, next))
+    } else if is_chunk(index.encoded, position, "fdAT") and length >= 4 {
+      // Frame data is image data after a sequence number.
+      write_chunk(
+        rebuilt,
+        "IDAT",
+        frames::range(index.encoded, position + 12, position + 8 + length),
+      )
+    }
+    position = next
+  }
+  write_chunk(rebuilt, "IEND", "".bytes())
+  png::Decode(bytes::NewReader(rebuilt.Bytes()))
+}
+
+private fn write_chunk(out: &mut bytes::Buffer, kind: Str, data: [Byte]) {
+  write_number(out, data.size())
+  let _ = out.Write(kind.bytes())
+  let _ = out.Write(data)
+  let checked = &mut bytes::Buffer{}
+  let _ = checked.Write(kind.bytes())
+  let _ = checked.Write(data)
+  let sum = crc32::ChecksumIEEE(checked.Bytes())
+  write_number(out, Int::fit(sum))
+}
+
+// Writes `value` as a four-byte big-endian number.
+private fn write_number(out: &mut bytes::Buffer, value: Int) {
+  let _ = out.WriteByte(Byte::fit(value / 16777216 % 256))
+  let _ = out.WriteByte(Byte::fit(value / 65536 % 256))
+  let _ = out.WriteByte(Byte::fit(value / 256 % 256))
+  let _ = out.WriteByte(Byte::fit(value % 256))
+}

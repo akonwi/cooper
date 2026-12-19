@@ -1,0 +1,123 @@
+use cooper/ui/animated_webp
+use cooper/ui/apng
+use cooper/ui/gif
+use cooper/ui/image_frames as frames
+use go:image
+use go:image/draw
+
+// Animated GIFs, PNGs, and WebPs played frame by frame. A player decodes and
+// composites one frame at a time, holding only the picture so far, so an
+// animation of any length takes memory for one picture.
+
+// Reads an animated GIF's, PNG's, or WebP's frame headers, without decoding
+// any frame. A still PNG or WebP is an error.
+fn index(encoded: [Byte]) frames::Index!Str {
+  if gif::is_gif(encoded) {
+    gif::index(encoded)
+  } else if apng::is_png(encoded) {
+    apng::index(encoded)
+  } else if animated_webp::is_webp(encoded) {
+    animated_webp::index(encoded)
+  } else {
+    Result::err("expected a GIF, PNG, or WebP image")
+  }
+}
+
+// Plays an index's frames in order, compositing each onto the picture its
+// predecessors left.
+struct Player {
+  index: frames::Index,
+  canvas: &mut image::NRGBA,
+  // The frame composited next.
+  next: Int,
+  // The last composited frame's rectangle and disposal, applied before the
+  // next frame draws, and what its rectangle held before it.
+  last: image::Rectangle,
+  last_disposal: frames::Disposal,
+  before: &mut image::NRGBA,
+}
+
+fn player(index: frames::Index) &mut Player {
+  &mut Player{
+    index,
+    canvas: image::NewNRGBA(image::Rect(0, 0, index.width, index.height)),
+    next: 0,
+    last: image::Rectangle{},
+    last_disposal: frames::Disposal::keep,
+    before: image::NewNRGBA(image::Rectangle{}),
+  }
+}
+
+impl Player {
+  // The straight-alpha RGBA of frame `target`, composited.
+  fn mut frame(target: Int) [Byte] {
+    self.picture(target).Pix
+  }
+
+  // Frame `target`, composited. Frames after the last one composited are
+  // composited in turn; an earlier one starts over. The picture is a copy.
+  fn mut picture(target: Int) &mut image::NRGBA {
+    if target < self.next - 1 {
+      self.canvas = image::NewNRGBA(image::Rect(0, 0, self.index.width, self.index.height))
+      self.next = 0
+      self.last = image::Rectangle{}
+      self.last_disposal = frames::Disposal::keep
+    }
+    while self.next <= target and self.next < self.index.frames.size() {
+      self.composite(self.index.frames.at(self.next).expect("animation frame"))
+      self.next =+ 1
+    }
+    let copied = image::NewNRGBA(self.canvas.Bounds())
+    draw::Draw(copied, copied.Bounds(), self.canvas, image::Point{}, draw::Src)
+    copied
+  }
+
+  private fn mut composite(frame: frames::Frame) {
+    match self.last_disposal {
+      frames::Disposal::clear => {
+        draw::Draw(self.canvas, self.last, image::Transparent, image::Point{}, draw::Src)
+      },
+      frames::Disposal::restore => {
+        draw::Draw(self.canvas, self.last, self.before, self.last.Min, draw::Src)
+      },
+      frames::Disposal::keep => (),
+    }
+    match decode(self.index, frame) {
+      ok(decoded) => {
+        // The decoded frame's bounds, moved to the frame's place.
+        let source = decoded.Bounds()
+        let moved = source.Add(image::Point{X: frame.x - source.Min.X, Y: frame.y - source.Min.Y})
+        let bounds = moved.Intersect(self.canvas.Bounds())
+        if frame.disposal == frames::Disposal::restore {
+          self.before = image::NewNRGBA(bounds)
+          draw::Draw(self.before, bounds, self.canvas, bounds.Min, draw::Src)
+        }
+        draw::Draw(
+          self.canvas,
+          bounds,
+          decoded,
+          bounds.Min.Add(image::Point{X: source.Min.X - frame.x, Y: source.Min.Y - frame.y}),
+          match frame.blend {
+            true => draw::Over,
+            false => draw::Src,
+          },
+        )
+        self.last = bounds
+        self.last_disposal = frame.disposal
+      },
+      // A frame that cannot be decoded leaves the picture as it was.
+      err(_) => {
+        self.last = image::Rectangle{}
+        self.last_disposal = frames::Disposal::keep
+      },
+    }
+  }
+}
+
+private fn decode(index: frames::Index, frame: frames::Frame) image::Image!Error {
+  match index.format {
+    frames::Format::gif => gif::decode(index, frame),
+    frames::Format::png => apng::decode(index, frame),
+    frames::Format::webp => animated_webp::decode(index, frame),
+  }
+}
